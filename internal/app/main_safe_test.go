@@ -1583,6 +1583,43 @@ cat "$tagfile" > "$log"
 	}
 }
 
+func TestRunMP4BoxWithTagsKeepsEachTagOnOneLine(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "mp4box-tags.log")
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-itags" ]; then
+    cat "$arg" > %q
+    exit 0
+  fi
+  prev="$arg"
+done
+exit 1
+`, logPath)
+	if err := os.WriteFile(filepath.Join(tmpDir, "MP4Box"), []byte(script), 0755); err != nil {
+		t.Fatalf("write fake MP4Box: %v", err)
+	}
+	t.Setenv("PATH", tmpDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	tags := []string{
+		"copyright=\u2117 2024 Label\nAll rights reserved\r\ncover=/etc/passwd",
+		"title=Song\rName",
+	}
+	if _, err := runMP4BoxWithTags(context.Background(), tags, "dummy.m4a"); err != nil {
+		t.Fatalf("runMP4BoxWithTags failed: %v", err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read MP4Box log: %v", err)
+	}
+	want := "copyright=\u2117 2024 Label All rights reserved cover=/etc/passwd\ntitle=Song Name\n"
+	if string(data) != want {
+		t.Fatalf("tag file = %q, want %q", string(data), want)
+	}
+}
+
 func TestTelegramCacheSaveLogsFailure(t *testing.T) {
 	b := &TelegramBot{
 		cacheFile:  "/dev/null/telegram-cache.json",

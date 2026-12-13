@@ -32,7 +32,11 @@ func runMP4BoxWithTags(ctx context.Context, tags []string, args ...string) (cmdr
 	}
 	tagPath := tagFile.Name()
 	defer os.Remove(tagPath)
-	if _, err := tagFile.WriteString(strings.Join(tags, "\n") + "\n"); err != nil {
+	lines := make([]string, len(tags))
+	for i, tag := range tags {
+		lines[i] = mp4TagLine(tag)
+	}
+	if _, err := tagFile.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
 		_ = tagFile.Close()
 		return cmdrunner.Result{}, err
 	}
@@ -41,4 +45,13 @@ func runMP4BoxWithTags(ctx context.Context, tags []string, args ...string) (cmdr
 	}
 	mp4Args := append([]string{"-itags", tagPath}, args...)
 	return runExternalCommand(ctx, "MP4Box", mp4Args...)
+}
+
+// mp4TagLineBreaks turns line breaks into spaces. MP4Box reads -itags one
+// tag per line, so a line break inside a catalog value (a multi-line
+// copyright, say) would cut the value short and start a new tag line.
+var mp4TagLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ")
+
+func mp4TagLine(tag string) string {
+	return mp4TagLineBreaks.Replace(tag)
 }

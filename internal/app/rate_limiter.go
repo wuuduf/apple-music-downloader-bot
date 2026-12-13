@@ -1,7 +1,9 @@
 package app
 
 import (
+	"database/sql"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -26,6 +28,8 @@ type userRateLimiter struct {
 
 	mu      sync.Mutex
 	buckets map[int64]*userBucket
+	db      *sql.DB
+	file    string
 
 	// lastSweep guards periodic pruning of idle buckets so the map does not
 	// grow without bound for one-off users.
@@ -33,10 +37,15 @@ type userRateLimiter struct {
 }
 
 type userBucket struct {
-	tokens     float64
-	lastRefill time.Time
-	dayStart   time.Time
-	dayCount   int
+	Tokens     float64     `json:"tokens"`
+	LastRefill time.Time   `json:"lastRefill"`
+	Actions    []time.Time `json:"actions,omitempty"`
+}
+
+func (bucket *userBucket) expire(now time.Time) {
+	for len(bucket.Actions) > 0 && now.Sub(bucket.Actions[0]) >= 24*time.Hour {
+		bucket.Actions = bucket.Actions[1:]
+	}
 }
 
 func newUserRateLimiter(enabled bool, intervalSec, burst, dailyQuota int) *userRateLimiter {
@@ -70,6 +79,10 @@ func (l *userRateLimiter) clock() time.Time {
 // Allow reports whether an action from userID may proceed. When denied it
 // returns a retryAfter hint and a short human-readable reason.
 func (l *userRateLimiter) Allow(userID int64) (ok bool, retryAfter time.Duration, reason string) {
+	return l.charge(userID, nil)
+}
+
+func (l *userRateLimiter) charge(userID int64, chargedAt *time.Time) (ok bool, retryAfter time.Duration, reason string) {
 	if l == nil || !l.enabled {
 		return true, 0, ""
 	}
@@ -79,53 +92,46 @@ func (l *userRateLimiter) Allow(userID int64) (ok bool, retryAfter time.Duration
 		return true, 0, ""
 	}
 
-	now := l.clock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.sweepLocked(now)
-
-	bucket := l.buckets[userID]
-	if bucket == nil {
-		bucket = &userBucket{tokens: l.burst, lastRefill: now, dayStart: now}
-		l.buckets[userID] = bucket
+	next, wait, denial := l.nextChargeLocked(userID)
+	if next == nil {
+		return false, wait, denial
 	}
-
-	// Refill the token bucket based on elapsed time.
-	if elapsed := now.Sub(bucket.lastRefill); elapsed > 0 && l.interval > 0 {
-		bucket.tokens += float64(elapsed) / float64(l.interval)
-		if bucket.tokens > l.burst {
-			bucket.tokens = l.burst
-		}
-		bucket.lastRefill = now
+	if err := l.saveBucketLocked(l.db, userID, next); err != nil {
+		logErrorf("quota charge failed: %v", err)
+		return false, 5 * time.Second, "quota storage unavailable"
 	}
-
-	// Roll the daily window.
-	if now.Sub(bucket.dayStart) >= 24*time.Hour {
-		bucket.dayStart = now
-		bucket.dayCount = 0
+	l.buckets[userID] = next
+	if chargedAt != nil {
+		*chargedAt = next.LastRefill
 	}
-
-	if l.dailyQuota > 0 && bucket.dayCount >= l.dailyQuota {
-		wait := 24*time.Hour - now.Sub(bucket.dayStart)
-		if wait < 0 {
-			wait = 0
-		}
-		return false, wait, fmt.Sprintf("daily limit reached (%d/day)", l.dailyQuota)
-	}
-
-	if bucket.tokens < 1 {
-		needed := 1 - bucket.tokens
-		wait := time.Duration(needed * float64(l.interval))
-		if wait < 0 {
-			wait = 0
-		}
-		return false, wait, "too many requests, please slow down"
-	}
-
-	bucket.tokens--
-	bucket.dayCount++
 	return true, 0, ""
+}
+
+func (limiter *userRateLimiter) nextChargeLocked(userID int64) (*userBucket, time.Duration, string) {
+	now := limiter.clock()
+	limiter.sweepLocked(now)
+	bucket := userBucket{Tokens: limiter.burst, LastRefill: now}
+	if current := limiter.buckets[userID]; current != nil {
+		bucket.Tokens = min(limiter.burst, limiter.projectedTokens(current, now))
+		bucket.Actions = current.Actions
+	}
+	bucket.expire(now)
+	if limiter.dailyQuota > 0 && len(bucket.Actions) >= limiter.dailyQuota {
+		wait := 24*time.Hour - now.Sub(bucket.Actions[len(bucket.Actions)-limiter.dailyQuota])
+		return nil, wait, fmt.Sprintf("daily limit reached (%d/day)", limiter.dailyQuota)
+	}
+	if bucket.Tokens < 1 {
+		wait := time.Duration((1 - bucket.Tokens) * float64(limiter.interval))
+		return nil, wait, "too many requests, please slow down"
+	}
+	bucket.Tokens--
+	if limiter.dailyQuota > 0 {
+		bucket.Actions = append(bucket.Actions, now)
+	}
+	return &bucket, 0, ""
 }
 
 // sweepLocked drops idle buckets to bound memory. Caller must hold l.mu.
@@ -139,15 +145,21 @@ func (l *userRateLimiter) sweepLocked(now time.Time) {
 		// window has expired; such an entry carries no state worth keeping.
 		// Tokens are only refilled lazily in Allow, so project the refill here
 		// instead of reading the stale stored value.
-		if l.projectedTokens(bucket, now) >= l.burst && now.Sub(bucket.dayStart) >= 24*time.Hour {
+		bucket.expire(now)
+		if l.projectedTokens(bucket, now) >= l.burst && len(bucket.Actions) == 0 {
 			delete(l.buckets, id)
+		}
+	}
+	if l.db != nil {
+		if _, err := l.db.Exec("DELETE FROM user_quota WHERE expires <= ?", now.Unix()); err != nil {
+			logErrorf("quota cleanup failed: %v", err)
 		}
 	}
 }
 
 func (l *userRateLimiter) projectedTokens(bucket *userBucket, now time.Time) float64 {
-	tokens := bucket.tokens
-	if elapsed := now.Sub(bucket.lastRefill); elapsed > 0 && l.interval > 0 {
+	tokens := bucket.Tokens
+	if elapsed := now.Sub(bucket.LastRefill); elapsed > 0 && l.interval > 0 {
 		tokens += float64(elapsed) / float64(l.interval)
 	}
 	return tokens
@@ -157,22 +169,37 @@ func (l *userRateLimiter) projectedTokens(bucket *userBucket, now time.Time) flo
 // started was rejected because the queue was full. It never raises the
 // bucket above its capacity or the daily count below zero.
 func (l *userRateLimiter) Refund(userID int64) {
+	l.refund(userID, time.Time{})
+}
+
+func (l *userRateLimiter) refund(userID int64, chargedAt time.Time) {
 	if l == nil || !l.enabled || userID <= 0 {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	bucket := l.buckets[userID]
-	if bucket == nil {
+	current := l.buckets[userID]
+	if current == nil {
 		return
 	}
-	bucket.tokens++
-	if bucket.tokens > l.burst {
-		bucket.tokens = l.burst
+	bucket := *current
+	if l.dailyQuota > 0 {
+		bucket.expire(l.clock())
+		index := len(bucket.Actions) - 1
+		if !chargedAt.IsZero() {
+			index = slices.IndexFunc(bucket.Actions, chargedAt.Equal)
+		}
+		if index < 0 {
+			return
+		}
+		bucket.Actions = slices.Delete(slices.Clone(bucket.Actions), index, index+1)
 	}
-	if bucket.dayCount > 0 {
-		bucket.dayCount--
+	bucket.Tokens = min(l.burst, bucket.Tokens+1)
+	if err := l.saveBucketLocked(l.db, userID, &bucket); err != nil {
+		logErrorf("quota refund failed: %v", err)
+		return
 	}
+	l.buckets[userID] = &bucket
 }
 
 // userRateLimitStatus is a read-only view of a user's limiter state.
@@ -204,6 +231,9 @@ func (l *userRateLimiter) Status(userID int64) userRateLimitStatus {
 	defer l.mu.Unlock()
 	bucket := l.buckets[userID]
 	if bucket == nil {
+		if l.dailyQuota > 0 {
+			status.Available = min(status.Available, l.dailyQuota)
+		}
 		return status
 	}
 	tokens := l.projectedTokens(bucket, now)
@@ -215,12 +245,13 @@ func (l *userRateLimiter) Status(userID int64) userRateLimitStatus {
 		frac := tokens - float64(int(tokens))
 		status.NextIn = time.Duration((1 - frac) * float64(l.interval))
 	}
-	if now.Sub(bucket.dayStart) < 24*time.Hour {
-		status.DailyUsed = bucket.dayCount
-		status.DailyResetIn = 24*time.Hour - now.Sub(bucket.dayStart)
+	bucket.expire(now)
+	if len(bucket.Actions) > 0 {
+		status.DailyUsed = len(bucket.Actions)
+		status.DailyResetIn = 24*time.Hour - now.Sub(bucket.Actions[max(0, status.DailyUsed-l.dailyQuota)])
 	}
-	if l.dailyQuota > 0 && status.DailyUsed >= l.dailyQuota {
-		status.Available = 0
+	if l.dailyQuota > 0 {
+		status.Available = min(status.Available, max(0, l.dailyQuota-status.DailyUsed))
 	}
 	return status
 }

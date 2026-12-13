@@ -9,8 +9,10 @@
 !CHANGELOG.md
 !Dockerfile
 !.env.telegram-bot-api.example
+!.env.example
 !docker-compose.telegram-bot-api.yml
 !docker-compose.yml
+!docker-compose.miniapp.yml
 !agent.js
 !agent-arm64.js
 !go.mod
@@ -75,3 +77,4 @@ tools/**/*.pyo
 
 # wrapper-manager runtime data (account state) is always local-only.
 wrapper-manager-data/
+*.quota.json*

@@ -233,22 +233,12 @@ func isIgnorableDeleteMessageError(description string) bool {
 }
 
 func (b *TelegramBot) getUpdates(offset int) ([]Update, error) {
-	return b.getUpdatesWithOptions(offset, 30, 0)
-}
-
-func (b *TelegramBot) getUpdatesWithOptions(offset int, timeoutSec int, limit int) ([]Update, error) {
 	req, err := http.NewRequestWithContext(b.shutdownContext(), "GET", b.apiURL("getUpdates"), nil)
 	if err != nil {
 		return nil, err
 	}
 	query := req.URL.Query()
-	if timeoutSec < 0 {
-		timeoutSec = 0
-	}
-	query.Set("timeout", strconv.Itoa(timeoutSec))
-	if limit > 0 {
-		query.Set("limit", strconv.Itoa(limit))
-	}
+	query.Set("timeout", "30")
 	if offset > 0 {
 		query.Set("offset", strconv.Itoa(offset))
 	}

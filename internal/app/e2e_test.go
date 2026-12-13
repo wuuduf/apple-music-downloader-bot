@@ -736,6 +736,29 @@ func TestE2EOnlyAdminsChangeTheWorkerLimit(t *testing.T) {
 	})
 }
 
+func TestE2EStartupPendingUpdates(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		drop *bool
+		want int
+	}{
+		{"legacy", nil, 1},
+		{"drop", new(true), 1},
+		{"keep", new(false), 3},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			env := newE2EEnv(t, func() { Config.TelegramDropPendingUpdatesOnStart = scenario.drop })
+			env.telegram.sendText(e2eAdminID, "/settings worker3")
+			runtime := env.start()
+			env.telegram.sendText(e2eUserID, "/queue")
+			env.telegram.waitForMessage(t, 0, "No queued or running tasks")
+			if got := runtime.bot.getTaskWorkerLimit(); got != scenario.want {
+				t.Fatalf("worker limit after startup = %d, want %d", got, scenario.want)
+			}
+		})
+	}
+}
+
 var e2eRequestIDRe = regexp.MustCompile(`id=(tg-[0-9-]+)`)
 
 func TestE2ECancelStopsARunningDownload(t *testing.T) {

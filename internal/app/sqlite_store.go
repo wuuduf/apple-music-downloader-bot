@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	telegramStoreSchemaVersion = 1
+	telegramStoreSchemaVersion = 3
 
 	storageBackendSQLite = "sqlite"
 	storageBackendJSON   = "json"
@@ -140,6 +140,23 @@ func (s *telegramStore) migrate() error {
 			value   TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS download_history_chat ON download_history (chat_id, id)`,
+		`CREATE TABLE IF NOT EXISTS mini_users (owner INTEGER PRIMARY KEY, preferences TEXT)`,
+		`CREATE TABLE IF NOT EXISTS mini_sessions (signature TEXT PRIMARY KEY, token TEXT UNIQUE, owner INTEGER NOT NULL, expires INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS mini_sessions_expires ON mini_sessions (expires)`,
+		`CREATE TABLE IF NOT EXISTS mini_favorites (owner INTEGER NOT NULL, storefront TEXT NOT NULL, album TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, storefront, album))`,
+		`CREATE TABLE IF NOT EXISTS mini_tasks (
+			id TEXT PRIMARY KEY, owner INTEGER NOT NULL, request_key TEXT NOT NULL,
+			digest TEXT NOT NULL, status TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(owner, request_key))`,
+		`CREATE INDEX IF NOT EXISTS mini_tasks_timeline ON mini_tasks (owner,julianday(json_extract(value,'$.created')))`,
+		`CREATE INDEX IF NOT EXISTS mini_tasks_created ON mini_tasks (julianday(json_extract(value,'$.created')),owner)`,
+		`CREATE INDEX IF NOT EXISTS download_history_at ON download_history (at)`,
+		`CREATE TABLE IF NOT EXISTS user_quota (owner INTEGER PRIMARY KEY, expires INTEGER NOT NULL, value TEXT NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS user_quota_expires ON user_quota (expires)`,
+		`CREATE TABLE IF NOT EXISTS mini_subscriptions (
+			owner INTEGER NOT NULL, storefront TEXT NOT NULL, artist TEXT NOT NULL,
+			generation TEXT NOT NULL, value TEXT NOT NULL, releases TEXT NOT NULL,
+			PRIMARY KEY(owner, storefront, artist))`,
+		`CREATE INDEX IF NOT EXISTS mini_subscriptions_artist ON mini_subscriptions (storefront,artist)`,
 		fmt.Sprintf("PRAGMA user_version = %d", telegramStoreSchemaVersion),
 	}
 	tx, err := s.db.Begin()
@@ -279,10 +296,8 @@ func (s *telegramStore) loadRuntimeState() (telegramPersistedState, bool, error)
 	if err != nil {
 		return state, false, err
 	}
-	if err := json.Unmarshal([]byte(value), &state); err != nil {
-		return state, false, err
-	}
-	return state, true, nil
+	state, err = decodeRuntimeState([]byte(value))
+	return state, err == nil, err
 }
 
 func saveRuntimeStateTx(tx *sql.Tx, payload []byte) error {

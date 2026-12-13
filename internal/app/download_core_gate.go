@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"strings"
 	"sync"
 )
@@ -20,7 +21,7 @@ type downloadCoreGate struct {
 }
 
 type downloadCoreKeyLock struct {
-	mu      sync.Mutex
+	slot    chan struct{}
 	waiters int
 }
 
@@ -39,38 +40,59 @@ func newDownloadCoreGate(limit int) *downloadCoreGate {
 
 // acquire blocks until the item identified by key may download and returns
 // the func that gives the slot back. An empty key only takes a slot.
-func (g *downloadCoreGate) acquire(key string) func() {
+func (g *downloadCoreGate) acquire(ctx context.Context, key string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	key = strings.TrimSpace(key)
 	var keyLock *downloadCoreKeyLock
 	if key != "" {
 		g.mu.Lock()
 		keyLock = g.keys[key]
 		if keyLock == nil {
-			keyLock = &downloadCoreKeyLock{}
+			keyLock = &downloadCoreKeyLock{slot: make(chan struct{}, 1)}
 			g.keys[key] = keyLock
 		}
 		keyLock.waiters++
 		g.mu.Unlock()
 		// Key before slot: a download waiting for its twin must not hold a
 		// slot that another item could use.
-		keyLock.mu.Lock()
+		select {
+		case keyLock.slot <- struct{}{}:
+		case <-ctx.Done():
+			g.removeWaiter(key, keyLock)
+			return nil, ctx.Err()
+		}
 	}
-	g.slots <- struct{}{}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			<-g.slots
-			if keyLock == nil {
-				return
-			}
-			keyLock.mu.Unlock()
-			g.mu.Lock()
-			keyLock.waiters--
-			if keyLock.waiters == 0 {
-				delete(g.keys, key)
-			}
-			g.mu.Unlock()
-		})
+	releaseKey := func() {
+		if keyLock != nil {
+			<-keyLock.slot
+			g.removeWaiter(key, keyLock)
+		}
+	}
+	select {
+	case g.slots <- struct{}{}:
+	case <-ctx.Done():
+		releaseKey()
+		return nil, ctx.Err()
+	}
+	release := sync.OnceFunc(func() {
+		<-g.slots
+		releaseKey()
+	})
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+func (g *downloadCoreGate) removeWaiter(key string, lock *downloadCoreKeyLock) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	lock.waiters--
+	if lock.waiters == 0 {
+		delete(g.keys, key)
 	}
 }
 
@@ -87,7 +109,10 @@ func telegramDownloadConcurrency() int {
 
 // acquireDownloadCore takes a download-core slot for one media item. Bots
 // built without a gate (tests) get a serial one on first use.
-func (b *TelegramBot) acquireDownloadCore(mediaType string, mediaID string) func() {
+func (b *TelegramBot) acquireDownloadCore(ctx context.Context, mediaType string, mediaID string) (func(), error) {
+	if ctx == nil {
+		ctx = b.operationContext()
+	}
 	b.downloadCoreOnce.Do(func() {
 		if b.downloadCore == nil {
 			b.downloadCore = newDownloadCoreGate(1)
@@ -97,5 +122,5 @@ func (b *TelegramBot) acquireDownloadCore(mediaType string, mediaID string) func
 	if strings.TrimSpace(mediaID) != "" {
 		key = strings.TrimSpace(mediaType) + ":" + strings.TrimSpace(mediaID)
 	}
-	return b.downloadCore.acquire(key)
+	return b.downloadCore.acquire(ctx, key)
 }

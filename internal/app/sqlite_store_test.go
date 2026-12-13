@@ -267,6 +267,66 @@ func TestOpenStoreKeepsUnreadableLegacyFile(t *testing.T) {
 	}
 }
 
+func TestOpenStoreRejectsDamagedRuntimeState(test *testing.T) {
+	for _, scenario := range []struct {
+		name, backend, payload string
+		inDatabase             bool
+	}{
+		{"invalid legacy state", "sqlite", `{"user_blacklist":`, false},
+		{"empty legacy state", "sqlite", "", false},
+		{"null legacy state", "sqlite", "null", false},
+		{"invalid SQLite state", "sqlite", "{", true},
+		{"null SQLite state", "sqlite", "null", true},
+		{"invalid JSON state", "json", "{", false},
+		{"empty JSON state", "json", "", false},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			dir := test.TempDir()
+			statePath := filepath.Join(dir, "state.json")
+			withConfigForTest(test, func() {
+				Config.TelegramStorageBackend = scenario.backend
+				Config.TelegramCacheFile = filepath.Join(dir, "cache.json")
+				Config.TelegramStateFile = statePath
+				Config.TelegramHistoryFile = filepath.Join(dir, "history.json")
+				Config.TelegramDBFile = filepath.Join(dir, "telegram.db")
+			})
+			if scenario.inDatabase {
+				store := openStoreForTest(test, dir)
+				if err := store.saveRuntimeState([]byte(scenario.payload)); err != nil {
+					test.Fatal(err)
+				}
+				if err := store.Close(); err != nil {
+					test.Fatal(err)
+				}
+			} else if err := os.WriteFile(statePath, []byte(scenario.payload), 0o600); err != nil {
+				test.Fatal(err)
+			}
+			if bot := newTelegramBot("test-token", "test-apple", false); bot != nil {
+				bot.shutdownCancel()
+				bot.closeStore()
+				test.Fatal("bot started with an unreadable access policy")
+			}
+			if scenario.inDatabase {
+				store := openStoreForTest(test, dir)
+				var saved string
+				if err := store.db.QueryRow("SELECT value FROM runtime_state WHERE id = 1").Scan(&saved); err != nil || saved != scenario.payload {
+					test.Fatalf("damaged SQLite state was overwritten: %v", err)
+				}
+				return
+			}
+			if saved, err := os.ReadFile(statePath); err != nil || string(saved) != scenario.payload {
+				test.Fatalf("damaged file was overwritten or moved: %v", err)
+			}
+			if scenario.backend == "sqlite" {
+				store := openStoreForTest(test, dir)
+				if _, done, err := store.getMeta("legacy_import:state"); err != nil || done {
+					test.Fatalf("failed migration must remain retryable: done=%t err=%v", done, err)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenStoreRespectsJSONBackend(t *testing.T) {
 	dir := t.TempDir()
 	withConfigForTest(t, func() { Config.TelegramStorageBackend = "json" })

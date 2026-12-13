@@ -531,7 +531,7 @@ func (b *TelegramBot) enqueueTaskRequest(req *downloadRequest, blockedMessage st
 	}
 	b.queueMu.Lock()
 	queueLen := len(b.downloadQueue)
-	queueCap := cap(b.downloadQueue)
+	queueCap := min(defaultQueueSize, cap(b.downloadQueue))
 	activeWorkers := b.activeWorkers
 	workerLimit := b.workerLimit
 	queueFull := queueLen >= queueCap
@@ -574,9 +574,13 @@ func (b *TelegramBot) enqueueTaskRequest(req *downloadRequest, blockedMessage st
 // returns false when the queue is full or already closed for shutdown; the
 // close happens under queueMu, so this never sends on a closed channel.
 func (b *TelegramBot) trySendDownloadRequest(req *downloadRequest) bool {
+	return b.tryQueueDownloadRequest(req, defaultQueueSize)
+}
+
+func (b *TelegramBot) tryQueueDownloadRequest(req *downloadRequest, limit int) bool {
 	b.queueMu.Lock()
 	defer b.queueMu.Unlock()
-	if b.queueClosed || b.downloadQueue == nil {
+	if b.queueClosed || len(b.downloadQueue) >= limit {
 		return false
 	}
 	select {

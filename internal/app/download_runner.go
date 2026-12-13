@@ -207,10 +207,12 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 	stationStream := false
 	resolveErr := func() error {
 		// The download core is limited to avoid heavy external tool contention.
-		releaseCore := b.acquireDownloadCore(mediaType, mediaID)
+		releaseCore, err := b.acquireDownloadCore(ctx, mediaType, mediaID)
+		if err != nil {
+			return err
+		}
 		defer releaseCore()
 
-		var err error
 		session, err = b.prepareTelegramDownloadSessionWithContext(ctx, false, forceRefresh, settings, mediaType, progress)
 		if err != nil {
 			return err
@@ -258,27 +260,29 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 			continue
 		}
 
-		downloadFailed := false
 		// The download core is limited to avoid heavy external tool contention.
-		func() {
-			releaseCore := b.acquireDownloadCore(mediaTypeSong, trackID)
+		downloadErr := func() error {
+			releaseCore, err := b.acquireDownloadCore(session.downloadContext(), mediaTypeSong, trackID)
+			if err != nil {
+				return err
+			}
 			defer releaseCore()
 			session.clearDownloadState()
 			if mediaType == mediaTypeArtistSongs {
 				if err := botRipSong(session, trackID, b.currentAppleToken(), storefront, session.Config.MediaUserToken); err != nil {
 					if ctxErr := session.downloadContext().Err(); ctxErr != nil {
-						downloadFailed = true
-						return
+						return ctxErr
 					}
 					logWarnf("Failed to rip artist song %s: %v", trackID, err)
 					session.Counter.Error++
 				}
-				return
+			} else {
+				ripTrack(session, track, b.currentAppleToken(), session.Config.MediaUserToken)
 			}
-			ripTrack(session, track, b.currentAppleToken(), session.Config.MediaUserToken)
+			return session.downloadContext().Err()
 		}()
-		if downloadFailed {
-			return true, sentAny, session.downloadContext().Err()
+		if downloadErr != nil {
+			return true, sentAny, downloadErr
 		}
 
 		downloadedPaths := append([]string{}, session.LastDownloadedPaths...)
@@ -530,7 +534,10 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 	var session *DownloadSession
 	coreErr := func() error {
 		// The download core is limited to avoid heavy external tool contention.
-		releaseCore := b.acquireDownloadCore(mediaType, mediaID)
+		releaseCore, err := b.acquireDownloadCore(ctx, mediaType, mediaID)
+		if err != nil {
+			return err
+		}
 		defer releaseCore()
 
 		session, err = b.prepareTelegramDownloadSessionWithContext(ctx, single, forceRefresh, settings, mediaType, progress)
@@ -613,6 +620,7 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 			}
 		} else {
 			taskResult = "success(zip)"
+			success = true
 			completed = true
 			status.finishSuccess()
 			return true

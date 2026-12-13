@@ -160,18 +160,18 @@ func TestTelegramCallSpecialCases(t *testing.T) {
 	if err := b.editMessageText(1, 2, "text", nil); err == nil || err.Error() != "telegram editMessageText failed: upstream down" {
 		t.Fatalf("unexpected editMessageText error: %v", err)
 	}
-	if err := b.dropPendingUpdatesOnStart(); err == nil || err.Error() != "deleteWebhook failed: upstream down" {
+	if err := b.deleteWebhookOnStart(); err == nil || err.Error() != "deleteWebhook failed: upstream down" {
 		t.Fatalf("unexpected deleteWebhook error: %v", err)
 	}
 	if err := b.postTelegramJSON(context.Background(), "setMyCommands", nil); err == nil || err.Error() != "setMyCommands: HTTP 500: upstream down" {
 		t.Fatalf("unexpected setMyCommands error: %v", err)
 	}
 	b = newAPICallTestBot(t, respond(http.StatusOK, "not json"))
-	if err := b.dropPendingUpdatesOnStart(); err != nil {
+	if err := b.deleteWebhookOnStart(); err != nil {
 		t.Fatalf("expected a non-JSON 200 from deleteWebhook to be accepted, got %v", err)
 	}
 	b = newAPICallTestBot(t, respond(http.StatusOK, `{"ok":false,"description":"nope"}`))
-	if err := b.dropPendingUpdatesOnStart(); err == nil || err.Error() != "deleteWebhook error: nope" {
+	if err := b.deleteWebhookOnStart(); err == nil || err.Error() != "deleteWebhook error: nope" {
 		t.Fatalf("unexpected deleteWebhook error: %v", err)
 	}
 	if err := b.postTelegramJSON(context.Background(), "setMyCommands", nil); err == nil || err.Error() != "setMyCommands: nope" {
@@ -193,7 +193,7 @@ func TestAnswerQueriesStopWithOperationContext(t *testing.T) {
 	if err := b.answerInlineQuery("iq", []any{}, true); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected answerInlineQuery to follow shutdown, got %v", err)
 	}
-	if err := b.dropPendingUpdatesOnStart(); !errors.Is(err, context.Canceled) {
+	if err := b.deleteWebhookOnStart(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected deleteWebhook to follow shutdown, got %v", err)
 	}
 }

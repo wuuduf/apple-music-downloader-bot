@@ -59,6 +59,26 @@ func TestActionChargeRefundedWhenQueueIsFull(t *testing.T) {
 	}
 }
 
+func TestActionRefundPreservesLaterSubmission(t *testing.T) {
+	bot := newChargeTestBot(t, 0)
+	now := time.Unix(1700000000, 0)
+	bot.userLimiter = newUserRateLimiter(true, 10, 2, 2)
+	bot.userLimiter.now = func() time.Time { return now }
+	if !bot.allowUserAction(42, 7, 1) {
+		t.Fatal("first charge was rejected")
+	}
+	now = now.Add(time.Minute)
+	if ok, _, _ := bot.userLimiter.Allow(7); !ok {
+		t.Fatal("concurrent submission was rejected")
+	}
+	bot.noteActionQueued(42, false)
+	bot.finishActionCharge(42)
+	now = now.Add(24*time.Hour - time.Minute)
+	if status := bot.userLimiter.Status(7); status.DailyUsed != 1 || status.DailyResetIn != time.Minute {
+		t.Fatalf("wrong submission refunded: %+v", status)
+	}
+}
+
 func TestActionChargeKeptWhenSomethingWasQueued(t *testing.T) {
 	b := newChargeTestBot(t, 1)
 	if !b.allowUserAction(42, 7, 1) {

@@ -319,10 +319,12 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 		primaryCount int
 	)
 	coreErr := func() error {
-		releaseCore := b.acquireDownloadCore(mediaTypeAlbum, albumID)
+		releaseCore, err := b.acquireDownloadCore(ctx, mediaTypeAlbum, albumID)
+		if err != nil {
+			return err
+		}
 		defer releaseCore()
 
-		var err error
 		session, err = b.prepareTelegramDownloadSessionWithContext(ctx, false, forceRefresh, settings, mediaTypeAlbum, progress)
 		if err != nil {
 			return err

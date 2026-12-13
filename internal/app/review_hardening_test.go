@@ -251,6 +251,38 @@ func TestCaptionSignatureIsConfigurable(t *testing.T) {
 	}
 }
 
+func TestRecoveryOrdersTasksAndAllowsCancelBeforeRestart(t *testing.T) {
+	bot := &TelegramBot{downloadQueue: make(chan *downloadRequest, 4)}
+	makeRequest := func(id, state string, timestamp int64) telegramPersistedRequest {
+		return telegramPersistedRequest{
+			RequestID: id, ChatID: 42, TaskType: telegramTaskCover, MediaType: mediaTypeAlbum,
+			MediaID: id, State: state, UpdatedAt: time.Unix(timestamp, 0),
+		}
+	}
+	interrupted := makeRequest("interrupted", "running", 3)
+	interrupted.Attempts = 1
+	bot.applyRuntimeState(&telegramPersistedState{Requests: []telegramPersistedRequest{
+		makeRequest("last", "queued", 2), makeRequest("second", "queued", 1), interrupted, makeRequest("first", "queued", 1),
+	}})
+	if len(bot.downloadQueue) != 4 {
+		t.Fatalf("expected four recovered tasks, got %d", len(bot.downloadQueue))
+	}
+	for _, want := range []string{"interrupted", "first", "second", "last"} {
+		if got := (<-bot.downloadQueue).requestID; got != want {
+			t.Fatalf("recovered task = %q, want %q", got, want)
+		}
+	}
+	if bot.queuedRequestCount() != 4 || bot.activeRequests[interrupted.RequestID].Attempts != 1 {
+		t.Fatal("restoring a task should not count as starting it")
+	}
+	if state, ok := bot.cancelChatRequest(42, interrupted.RequestID); !ok || state != "queued" || !bot.isRequestCanceled(interrupted.RequestID) {
+		t.Fatalf("cancel recovered request: state=%q ok=%t", state, ok)
+	}
+	if bot.beginQueuedRequest(interrupted.RequestID, func() {}) || bot.isRequestCanceled(interrupted.RequestID) {
+		t.Fatal("worker did not consume the cancellation marker and skip the request")
+	}
+}
+
 func TestRecoveryDropsRequestThatKeepsCrashing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // background notice must not be sent in this test
@@ -272,7 +304,7 @@ func TestRecoveryDropsRequestThatKeepsCrashing(t *testing.T) {
 		shutdownCancel:    cancel,
 	}
 	b.queueCond = sync.NewCond(&b.queueMu)
-	b.restoreRuntimeState()
+	restoreRuntimeStateForTest(t, b)
 
 	if len(b.downloadQueue) != 1 {
 		t.Fatalf("expected only the healthy request to be re-queued, got %d", len(b.downloadQueue))
@@ -291,6 +323,89 @@ func TestRecoveryDropsRequestThatKeepsCrashing(t *testing.T) {
 	}
 }
 
+func TestMiniAppCancelWhileWaitingForDownloadSlot(t *testing.T) {
+	gate := newDownloadCoreGate(1)
+	gate.slots <- struct{}{}
+	defer func() { <-gate.slots }()
+	app := &miniApp{bot: &TelegramBot{downloadCore: gate}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := app.prepareSong(ctx, miniSource{}, miniOptions{}, "123", "")
+		result <- err
+	}()
+	waitForTest(t, "Mini App to wait for the download slot", func() bool {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return len(gate.keys) == 1
+	})
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled task still waiting for another download")
+	}
+	if len(gate.keys) != 0 || len(gate.slots) != 1 {
+		t.Fatal("canceling a slot waiter leaked a key or released another task's slot")
+	}
+}
+
+func TestDownloadCoreGateCancelWhileWaitingForSameItem(t *testing.T) {
+	gate := newDownloadCoreGate(2)
+	const key = "album:shared"
+	release, err := gate.acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		unlock, err := gate.acquire(ctx, key)
+		if unlock != nil {
+			unlock()
+		}
+		result <- err
+	}()
+	waitForTest(t, "same-item waiter", func() bool {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return gate.keys[key].waiters == 2
+	})
+	if len(gate.slots) != 1 {
+		t.Fatal("same-item waiter reserved a global slot")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation blocked on same-item owner")
+	}
+	if gate.keys[key].waiters != 1 || len(gate.slots) != 1 {
+		t.Fatal("cancel affected the owner or leaked a waiter")
+	}
+	release()
+	if len(gate.keys) != 0 || len(gate.slots) != 0 {
+		t.Fatal("key or slot not reclaimed")
+	}
+	if unlock, err := gate.acquire(ctx, ""); unlock != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("an already canceled request acquired an empty-key slot")
+	}
+	unlock, err := gate.acquire(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+}
+
 func TestDownloadCoreGateLimitsAndSerializesSameItem(t *testing.T) {
 	gate := newDownloadCoreGate(2)
 	var mu sync.Mutex
@@ -306,7 +421,11 @@ func TestDownloadCoreGateLimitsAndSerializesSameItem(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release := gate.acquire(key)
+			release, err := gate.acquire(t.Context(), key)
+			if err != nil {
+				t.Errorf("acquire failed: %v", err)
+				return
+			}
 			mu.Lock()
 			running++
 			if running > peak {

@@ -68,12 +68,13 @@ convert-skip-lossy-to-lossless: true # If true, skip converting detected lossy s
 telegram-bot-token: ""            # Bot token or set TELEGRAM_BOT_TOKEN
 lastfm-api-key: ""                # Optional: enable song comment source (Last.fm) for Telegram song analysis messages
 telegram-admin-user-ids: []       # 管理员 user_id 列表；管理员不受用户白名单/黑名单限制，但仍需通过 telegram-allowed-chat-ids
-telegram-user-whitelist-enabled: false # 用户白名单模式默认开关；运行时通过 /amadmin 或命令切换后会写入 telegram-state-file，不回写 config.yaml
+telegram-user-whitelist-enabled: false # 用户白名单模式默认开关。运行时修改默认保存到 SQLite，旧版 JSON 模式写入状态文件，不回写 config.yaml
 telegram-forward-chat-id: 0       # 歌曲实时归档 / 缓存批量转存的目标群 chat_id；0 表示未配置
-telegram-forward-enabled: false   # 实时归档默认开关；运行时通过 /amadmin 切换后会写入 telegram-state-file，不回写 config.yaml
+telegram-forward-enabled: false   # 实时归档默认开关。运行时修改默认保存到 SQLite，旧版 JSON 模式写入状态文件，不回写 config.yaml
 telegram-api-url: ""              # Optional API base URL override (default: https://api.telegram.org). Avoid plain HTTP unless you trust the network.
 telegram-http-timeout-sec: 180    # Telegram API request timeout for send/edit/upload calls
 telegram-poll-timeout-sec: 75     # getUpdates long-poll HTTP timeout (should be > 30)
+telegram-drop-pending-updates-on-start: false # false 补收停机期间的更新；true 或未配置时在启动时清空积压（兼容旧配置）
 telegram-update-concurrency: 8    # Max messages/callbacks handled at once across chats (same chat stays in order; 1 = fully serial, max 64)
 telegram-cache-max-age-days: 0    # On startup, drop file_id cache entries not written for this many days. 0 = keep forever.
 telegram-download-concurrency: 1  # Downloads running at once in the download core (1-4). 1 = strictly serial (default). Higher values are experimental: your wrapper must accept several decrypt connections at once; downloads of the same album/song are still serialized.
@@ -87,28 +88,31 @@ telegram-search-limit: 8          # Results per search
 telegram-search-language: "zh-Hans"      # Optional search language override (e.g. zh-Hans, zh-Hant)
 telegram-max-file-mb: 50          # Max file size to send
 telegram-download-folder: ""      # Optional override for downloads
-telegram-cache-file: "telegram-cache.json"           # Optional cache file for Telegram file_id reuse (song audio + MV + ZIP). Docker 推荐挂目录并设为 /app/runtime/telegram-cache.json，避免单文件 bind mount rename EBUSY
-telegram-state-file: ""           # Runtime state snapshot path (pending panels + queued/in-flight tasks). Empty -> auto (cache basename + .state.json)
-telegram-storage-backend: "sqlite" # Where cache/state/history are persisted: "sqlite" (default, one database with per-entry writes) or "json" (legacy per-file JSON).
-                                   # On first start with sqlite, existing cache/state/history JSON files are imported and renamed to *.migrated (kept as backup).
-                                   # To roll back: stop the bot, rename the *.migrated files back, and set "json".
+telegram-cache-file: "telegram-cache.json" # Legacy file_id cache and SQLite import source. Determines the default database directory. Docker 推荐挂目录并设为 /app/runtime/telegram-cache.json
+telegram-state-file: ""           # Legacy runtime snapshot and SQLite import source. Empty -> auto (cache basename + .state.json)
+telegram-storage-backend: "sqlite" # Cache, state, history and quota use SQLite by default. Legacy "json" uses separate files. Mini App requires SQLite.
+                                   # On first start with sqlite, existing cache/state/history/quota JSON files are imported and renamed to *.migrated (kept as backup).
+                                   # *.migrated files are snapshots from initial import only. Back up the entire runtime directory before upgrading.
 telegram-db-file: ""              # SQLite database path. Empty -> telegram.db next to telegram-cache-file. Keep it on a local disk (not NFS/SMB).
+telegram-miniapp-url: ""          # Empty disables the Mini App. Use a dedicated HTTPS origin, e.g. https://music.example.org
+telegram-miniapp-listen: "127.0.0.1:8090" # Behind an HTTPS reverse proxy. In Docker use 0.0.0.0:8090.
+telegram-miniapp-allowed-albums: [] # Empty disables Mini App delivery only. List authorized releases as "us:123456789".
 telegram-metrics-interval-sec: 60  # Periodic metrics/health log interval
 telegram-metrics-listen-addr: ""   # Optional HTTP metrics bind address, e.g. 127.0.0.1:9090 (empty = disabled). Bind to loopback, or set telegram-metrics-auth-token if exposed.
 telegram-metrics-auth-token: ""    # Optional bearer token protecting /metrics and /healthz. Send "Authorization: Bearer <token>" or ?token=<token>. Empty = no auth (safe only on loopback).
-# Per-user rate limiting / anti-abuse (admins are always exempt). Applies to download / asset-export commands and Apple Music URL messages.
+# Bot actions and Mini App submissions share per-user quotas. Admins are exempt. Quotas survive restarts in SQLite or <state-file>.quota.json.
 telegram-rate-limit-enabled: true               # Master switch (default true)
 telegram-rate-limit-per-user-interval-sec: 5    # Sustained min spacing between accepted actions per user (token refills 1 per interval)
 telegram-rate-limit-per-user-burst: 3           # Token bucket capacity: how many back-to-back actions a user may fire before throttling
 telegram-rate-limit-per-user-daily-quota: 0     # Max accepted actions per user per rolling 24h (0 = unlimited). Users can check theirs with /quota; actions rejected only because the queue was full are refunded.
-# Per-chat download history (/history command).
+# Private /history includes finished Mini App tasks. Disabling Bot history leaves Mini App task records available in the app.
 telegram-history-enabled: true                  # Master switch (default true)
 telegram-history-per-chat-limit: 30             # Retained entries per chat (max 200)
-telegram-history-file: ""                        # History snapshot path. Empty -> auto (cache/state basename + .history.json)
+telegram-history-file: ""                        # Legacy history file and SQLite import source. Empty -> auto (cache/state basename + .history.json)
 # External command (mp4decrypt / MP4Box / ffmpeg) transient-failure retries.
 telegram-cmd-max-retries: 2                      # Additional attempts after the first on timeout/spawn failure (0 = no retry, max 5). Clean non-zero exits are NOT retried.
 telegram-cmd-retry-backoff-ms: 1500             # Base backoff between retries (grows linearly: 1x, 2x, ...)
-telegram-subscription-check-interval-sec: 1800 # Admin subscription poll interval for new artist albums
+telegram-subscription-check-interval-sec: 1800 # Poll interval for admin subscriptions and personal Mini App release alerts
 telegram-resource-check-interval-sec: 30  # Resource guard re-check interval
 telegram-min-free-disk-mb: 512    # Minimum free space required on download roots before accepting new tasks
 telegram-min-free-tmp-mb: 256     # Minimum free space required on temp directory before accepting new tasks

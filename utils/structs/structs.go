@@ -105,8 +105,11 @@ type ConfigSet struct {
 
 	// Persistence backend for cache/state/history: "sqlite" (default) or
 	// "json" (legacy per-file JSON). TelegramDBFile overrides the database path.
-	TelegramStorageBackend string `yaml:"telegram-storage-backend"`
-	TelegramDBFile         string `yaml:"telegram-db-file"`
+	TelegramStorageBackend string   `yaml:"telegram-storage-backend"`
+	TelegramMiniAppURL     string   `yaml:"telegram-miniapp-url"`
+	TelegramMiniAppListen  string   `yaml:"telegram-miniapp-listen"`
+	TelegramMiniAppAlbums  []string `yaml:"telegram-miniapp-allowed-albums"`
+	TelegramDBFile         string   `yaml:"telegram-db-file"`
 
 	// Publish the /help command list as the Telegram "/" menu on startup
 	// (setMyCommands). Off by default because it replaces BotFather's menu.
@@ -126,7 +129,8 @@ type ConfigSet struct {
 
 	// Max Telegram update handlers running at once across chats (updates from
 	// the same chat stay in order).
-	TelegramUpdateConcurrency int `yaml:"telegram-update-concurrency"`
+	TelegramUpdateConcurrency         int   `yaml:"telegram-update-concurrency"`
+	TelegramDropPendingUpdatesOnStart *bool `yaml:"telegram-drop-pending-updates-on-start"`
 
 	// Optional bearer token protecting the metrics/health HTTP endpoints.
 	TelegramMetricsAuthToken string `yaml:"telegram-metrics-auth-token"`

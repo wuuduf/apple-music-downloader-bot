@@ -1,7 +1,7 @@
 services:
   # ========== wrapper: 一次性初始化（登录）==========
   # 用法：
-  #   docker compose --profile init run --rm wrapper-init
+  #   docker compose --profile init run --rm wrapper-init-2
   #
   # 先判断你机器架构：
   #   uname -m
@@ -24,7 +24,7 @@ services:
       # 账密从项目根目录 .env 注入（.env 已被 .gitignore 排除，不会进入仓库）：
       #   APPLE_ID=你的Apple账号
       #   APPLE_PASSWORD=你的Apple密码
-      args: "-L ${APPLE_ID}:${APPLE_PASSWORD} -F"
+      args: "-L ${APPLE_ID:-}:${APPLE_PASSWORD:-} -F"
     volumes:
       - "./rootfs/data:/app/rootfs/data"
 
@@ -48,9 +48,8 @@ services:
     container_name: telegram-bot-api-2
     restart: unless-stopped
     environment:
-      # 下面两个值请改成你自己的
-      TELEGRAM_API_ID: "2040"
-      TELEGRAM_API_HASH: "b18441a1ff607e10a989891a5462e627"
+      TELEGRAM_API_ID: "${TELEGRAM_API_ID:?Set TELEGRAM_API_ID in .env}"
+      TELEGRAM_API_HASH: "${TELEGRAM_API_HASH:?Set TELEGRAM_API_HASH in .env}"
 
       # 一般不用改
       TELEGRAM_HTTP_PORT: "8081"
@@ -71,16 +70,14 @@ services:
       - telegram-bot-api-2
     command: [ "--bot" ]
     environment:
-      # 推荐把 token 写在 config.yaml 的 telegram-bot-token。
-      # 如果你不想写到 config.yaml，也可以填这里。
-      TELEGRAM_BOT_TOKEN: ""
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       TZ: "Asia/Shanghai"
     volumes:
       # 你的主配置（必须存在）
       - "./config.yaml:/app/config.yaml:ro"
       # 下载目录
       - "./downloads:/downloads"
-      # Telegram file_id 缓存
+      # SQLite 数据库及历史 JSON 文件
       - "./bot-runtime:/app/runtime"
 
 # ================== 关键协调关系（必须改 config.yaml）==================
@@ -91,6 +88,7 @@ services:
 # decrypt-m3u8-port: "wrapper-2:10020"
 # get-m3u8-port: "wrapper-2:20020"
 # telegram-api-url: "http://telegram-bot-api-2:8081"
+# telegram-db-file: "/app/runtime/telegram.db"
 #
 # 启动：
 #   docker compose up -d --build

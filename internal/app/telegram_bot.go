@@ -62,10 +62,6 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 		cacheFile = "telegram-cache.json"
 	}
 	stateFile := resolveTelegramStateFile(cacheFile)
-	queueSize := defaultQueueSize
-	if queueSize <= 0 {
-		queueSize = 1
-	}
 	apiBase := normalizeTelegramAPIBase(Config.TelegramAPIURL)
 	warnInsecureTelegramAPIBase(apiBase)
 	apiTimeout := time.Duration(Config.TelegramHTTPTimeoutSec) * time.Second
@@ -108,7 +104,7 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 		pendingTransfers:        make(map[int64]map[int]*PendingTransfer),
 		pendingMVStreams:        make(map[int64]map[int]*PendingMVStream),
 		pendingArtistModes:      make(map[int64]map[int]*PendingArtistMode),
-		downloadQueue:           make(chan *downloadRequest, queueSize),
+		downloadQueue:           make(chan *downloadRequest, recoveryQueueSize),
 		workerLimit:             defaultTaskWorkerLimit,
 		downloadCore:            newDownloadCoreGate(telegramDownloadConcurrency()),
 		cacheFile:               cacheFile,
@@ -134,15 +130,29 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 	configureExternalCommandRetries()
 	historyFile := resolveTelegramHistoryFile(cacheFile, stateFile)
 	bot.openStore(historyFile)
+	if telegramStorageBackend() == storageBackendSQLite && bot.store == nil {
+		shutdownCancel()
+		return nil
+	}
+	if err := bot.userLimiter.restoreQuota(bot.store, stateFile); err != nil {
+		logErrorf("telegram quota load failed: %v", err)
+		shutdownCancel()
+		bot.closeStore()
+		return nil
+	}
+	state, err := bot.readRuntimeState()
+	if err != nil {
+		logErrorf("telegram runtime state load failed: %v", err)
+		shutdownCancel()
+		bot.closeStore()
+		return nil
+	}
 	bot.history = newDownloadHistoryWithStore(telegramHistoryEnabled(), Config.TelegramHistoryPerChatLimit, historyFile, bot.store)
 	bot.queueCond = sync.NewCond(&bot.queueMu)
 	bot.ensureBackgroundTaskControl()
 	bot.loadCache()
 	bot.startCacheSaver()
 	bot.startStateSaver()
-	bot.startDownloadWorker()
-	bot.restoreRuntimeState()
-	bot.startMetricsReporter()
 	bot.resourceGuard = newTelegramResourceGuard(telegramCleanupRootPaths())
 	if bot.resourceGuard != nil {
 		bot.resourceGuard.start()
@@ -158,11 +168,17 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 	bot.cleanupTracker.onDelete = func(path string, size int64) {
 		appRuntimeMetrics.recordCleanupRemoval(size)
 	}
+	bot.configureCaptionSignature()
+	if state != nil {
+		bot.applyRuntimeState(state)
+	}
+	bot.startDownloadWorker()
+	bot.startMetricsReporter()
 	bot.cleanupTracker.start()
 	bot.requestStateSave()
 	bot.startMetricsHTTPServer()
+	bot.startMiniApp()
 	bot.startSubscriptionWatcher()
-	bot.configureCaptionSignature()
 	if Config.TelegramSyncCommandMenu {
 		bot.launchBackgroundTask("telegram command menu sync", bot.syncTelegramCommandMenu)
 	}

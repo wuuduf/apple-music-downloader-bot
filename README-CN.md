@@ -4,6 +4,16 @@
 
 示例 Bot：[@jellyamdl_bot](https://t.me/jellyamdl_bot)
 
+## Telegram Mini App「声屿」
+
+在私聊发送 `/start` 或 `/help`，点击「打开声屿」，即可搜索歌曲、专辑和艺人，收藏专辑，按曲目创建任务并查看发送结果。已有链接也可以直接发给 Bot。
+
+[启用与回滚](docs/MINIAPP-DEPLOY.zh-CN.md) · [页面与接口](docs/MINIAPP-DESIGN.zh-CN.md) · [项目审查](docs/PROJECT-REVIEW.zh-CN.md) · [桌面截图](docs/miniapp-previews/desktop.png) · [手机截图](docs/miniapp-previews/mobile.png) · [离线原型](docs/miniapp-prototype/index.html)
+
+Mini App 默认关闭，启用需要 SQLite 和独立 HTTPS 域名。获准用户可浏览目录、收藏专辑、订阅艺人新发行，在[任务页](docs/miniapp-previews/history.png)按来源查看 Mini App 任务和本人 Bot 私聊记录。新发行提醒仅发送 Apple Music 链接。管理员可在「我的」查看[近七天看板](docs/miniapp-previews/dashboard.png)，并通过 `telegram-miniapp-allowed-albums` 指定 Mini App 允许在私聊发送的专辑。
+
+**升级前请先停机，备份整个运行目录和配置。** 即使未启用 Mini App，启动新版 Bot 也会把 SQLite 升至版本 3。回滚旧程序需要恢复升级前的数据库。Compose 用户还需将 Telegram API 凭据迁移到环境变量。
+
 ## 项目关系
 
 当前仓库：[`wuuduf/applemusic-telegram-bot`](https://github.com/wuuduf/applemusic-telegram-bot)
@@ -15,7 +25,7 @@
 3. `moeleak/apple-music-downloader-bot`
 4. `wuuduf/applemusic-telegram-bot`（本仓库）
 
-本仓库在上游基础上继续演进，重点是 Telegram 运行时稳定性、队列恢复、管理能力，以及单账号 `wrapper` / 多账号 `wrapper-manager` 两种部署方式。
+本仓库在上游基础上继续演进，重点是 Telegram 运行时稳定性、队列恢复、管理能力，以及 Mini App 私聊体验。仓库自带的 Compose 使用单账号 `wrapper`，多账号组件需独立部署。
 
 ## 核心能力
 
@@ -56,7 +66,7 @@ Docker 镜像已经安装 Bot 所需的 GPAC、FFmpeg 和解密工具；宿主�
 ### 1. 准备配置
 
 ```bash
-cp config.example.yaml config.yaml
+test -e config.yaml || cp config.example.yaml config.yaml
 ```
 
 至少设置：
@@ -119,7 +129,7 @@ go run . --help
 
 ### 常用命令
 
-- `/h`：帮助
+- `/start`、`/help`、`/h`：帮助，启用 Mini App 后在获准的私聊显示入口
 - `/i`：查看当前 `chat_id`；也可按资源 ID 下载
 - `/sg <关键词>`：搜索歌曲
 - `/dg <歌名或 歌手 - 歌名>`：点歌，直接下载第一个匹配歌曲（无需选择面板）
@@ -134,8 +144,8 @@ go run . --help
 - `/ly <song|album target>`：导出歌词文件
 - `/status`：查看全局队列、Worker 和运行指标
 - `/queue`：查看当前 chat 的排队与运行任务
-- `/history [n]`：查看当前 chat 最近的下载记录（别名 `/hist`）
-- `/quota`：查看自己的下载额度（可连续发起的次数、每日已用/上限、恢复时间）
+- `/history [n]`（别名 `/hist`）在私聊中合并本人已结束的 Bot 和 Mini App 任务，在群内仅列出本群记录。
+- `/quota`：查看自己的下载额度（可连续发起的次数、最近 24 小时已用/上限、恢复时间）
 - `/cancel <request_id>`：取消当前 chat 的指定任务
 - `/st [value]`：查看或修改格式、歌词、语言、ZIP、Worker、自动附件和歌曲赏析设置
 - `/amwhoami`：查看当前 `user_id / chat_id`
@@ -201,12 +211,16 @@ https://music.apple.com/us/curator/100-best-albums/1702073195
 
 ### 缓存、恢复和监控
 
-- `telegram-cache-file`：Telegram `file_id` 与媒体元数据缓存
-- `telegram-state-file`：权限状态、面板、排队和 inflight 任务快照
-- `telegram-metrics-interval-sec`
-- `telegram-metrics-listen-addr`
-- `telegram-daily-restart-enabled`
-- `telegram-subscription-check-interval-sec`
+- `telegram-drop-pending-updates-on-start: false` 补收 Telegram 在停机期间保留的消息，旧命令也可能执行。示例配置选择补收；设为 `true` 或不配置时沿用旧行为，每次启动清空积压。这不影响已保存的下载任务。
+- 消息分发队列满时等待，不再因单个聊天拥堵而丢弃消息。同一聊天按接收顺序处理，同批其他聊天可先处理；整批进入内存后才推进轮询偏移量。去重只在本轮运行内有效，进程中断仍可能丢失或重复处理消息。下载队列满时仍会拒绝新任务。
+- Bot 重启时优先恢复运行中被打断的任务，再按入队时间恢复等待中的任务。Bot 和 Mini App 等待下载槽位或相同资源时均可取消。已取消的 Bot 任务不会随正常关停快照重新排队。
+- `/metrics` 的 `amdl_telegram_updates_{received,duplicate,completed,skipped}_total` 分别统计收到、重复、处理结束和关停时跳过的更新，不含启动时在 Telegram 端清空的消息。`amdl_telegram_update_batches_blocked_total` 统计因队列满而等待的批次数。
+- `telegram-storage-backend` 默认为 `sqlite`。`telegram-db-file` 留空时，在 `telegram-cache-file` 同目录创建 `telegram.db`，持久化权限状态、任务、缓存与历史。
+- `telegram-cache-file` 和 `telegram-state-file` 指向首次迁移的旧缓存与状态文件。显式使用 `json` 时仍读写这些文件，无法启用 Mini App。
+- 首次导入旧数据后，程序会尝试将源文件改名为 `*.migrated`。SQLite 打不开、权限状态导入失败或已有权限状态无法读取时，Bot 停止初始化。请先排查路径、权限和磁盘，避免用空目录或过期 JSON 覆盖当前状态。
+- 使用本地磁盘并挂载整个运行目录。旧 JSON 模式也要挂载目录，以便原子替换文件。备份、迁移与回滚见[操作说明](docs/MINIAPP-DEPLOY.zh-CN.md)。
+- `telegram-metrics-interval-sec` 和 `telegram-metrics-listen-addr` 控制监控，`telegram-subscription-check-interval-sec` 控制订阅检查频率。
+- Bot 与 Mini App 共用每人短时限流和滚动 24 小时额度。SQLite 或旧版 JSON 存储会保存用量，手动和定时重启后继续计数。可通过 `/quota` 或「我的」查看。
 
 ### 资源与清理
 
@@ -219,191 +233,55 @@ https://music.apple.com/us/curator/100-best-albums/1702073195
 - `telegram-min-free-tmp-mb`
 - `telegram-max-memory-mb`
 
-`telegram-cache-file` 和 `telegram-state-file` 使用临时文件 + rename 的原子写入方式。Docker 中应挂载它们所在的**目录**，不要把 JSON 文件作为单文件 bind mount，否则可能出现 `device or resource busy`。
-
 ## Docker Compose 部署
 
-Compose 提供两套互斥的 Wrapper 数据面：
+默认启动 `wrapper-2`、`telegram-bot-api-2`、`bot-2`。仅首次登录用的 `wrapper-init-2` 属于 `init` profile。已有实例先按[升级与备份步骤](docs/MINIAPP-DEPLOY.zh-CN.md)核对数据路径。
 
-| 模式 | Compose profile | 用途 | Bot 连接地址 |
-| --- | --- | --- | --- |
-| 单账号 | `wrapper` | 兼容旧版部署 | `wrapper:10020` / `wrapper:20020` |
-| 多账号 | `manager` | `wrapper-manager` 自动分配账号 | `wrapper-shim:10020` / `wrapper-shim:20020` |
+### 1. 准备配置和凭据
 
-`telegram-bot-api` 和 `bot` 没有 profile，选择任意 Wrapper profile 时都会一起启动。
-
-### 1. 克隆并准备公共配置
-
-```bash
+```sh
 git clone https://github.com/wuuduf/applemusic-telegram-bot.git
 cd applemusic-telegram-bot
-cp config.example.yaml config.yaml
-mkdir -p data/telegram-bot-api downloads bot-runtime
+umask 077
+test -e config.yaml || cp config.example.yaml config.yaml
+test -e .env || cp .env.example .env
+mkdir -p rootfs/data data/telegram-bot-api downloads bot-runtime
 ```
 
-编辑 `config.yaml`：
+在 `.env` 填写 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 和 `TELEGRAM_BOT_TOKEN`。已有 `config.yaml` 中的非空 `telegram-bot-token` 优先。首次登录 Wrapper 还需 `APPLE_ID` 和 `APPLE_PASSWORD`，登录成功后可从 `.env` 移除这两项。不要分享 `.env`、初始化日志或完整的 `docker compose config` 输出。
+
+修改 `config.yaml` 中对应字段。已有实例保留原有存储位置。以下示例使用默认容器服务名和挂载路径。
 
 ```yaml
-telegram-bot-token: "你的 Bot Token"
-telegram-api-url: "http://telegram-bot-api:8081"
+telegram-api-url: "http://telegram-bot-api-2:8081"
+decrypt-m3u8-port: "wrapper-2:10020"
+get-m3u8-port: "wrapper-2:20020"
+alac-save-folder: "/downloads/alac"
+aac-save-folder: "/downloads/aac"
+atmos-save-folder: "/downloads/atmos"
+telegram-storage-backend: "sqlite"
 telegram-cache-file: "/app/runtime/telegram-cache.json"
+telegram-db-file: "/app/runtime/telegram.db"
 ```
 
-同时修改 `docker-compose.yml` 中：
+### 2. 初始化并启动
 
-- `telegram-bot-api.environment.TELEGRAM_API_ID`
-- `telegram-bot-api.environment.TELEGRAM_API_HASH`
-- 如不把 Token 写进 `config.yaml`，可填写 `bot.environment.TELEGRAM_BOT_TOKEN`
+Wrapper 默认使用 AMD64。ARM64 主机请先按[部署指南](docs/MINIAPP-DEPLOY.zh-CN.md)调整两个 Wrapper 服务的镜像与平台。已有可用登录状态时跳过 `wrapper-init-2`。
 
-容器之间必须使用 Compose **service name**，不能使用 `127.0.0.1`。如果你自行把服务改名为 `bot-3`、`telegram-bot-api-3` 等，`depends_on`、配置地址和网络别名也必须同步。
-
-### 2A. 单账号 wrapper 模式
-
-检查宿主机架构：
-
-```bash
-uname -m
+```sh
+docker compose config --quiet
+docker compose --profile init run --rm wrapper-init-2
 ```
 
-按架构修改 `wrapper-init` 和 `wrapper` 的 `image` / `platform`：
+完成登录后，普通 Bot 使用以下命令启动。若同时启用 Mini App，请改用[部署指南中的双文件命令](docs/MINIAPP-DEPLOY.zh-CN.md)，通过宿主机反向代理提供 HTTPS。
 
-- `aarch64` / `arm64`：`jelly714love/wrapper:arm64` + `linux/arm64`
-- `x86_64` / `amd64`：`jelly714love/wrapper:amd64` + `linux/amd64`
-
-创建数据目录，并在 `docker-compose.yml` 的 `wrapper-init.environment.args` 填写 Apple ID 登录参数：
-
-```bash
-mkdir -p rootfs/data
-```
-
-```yaml
-decrypt-m3u8-port: "wrapper:10020"
-get-m3u8-port: "wrapper:20020"
-```
-
-首次初始化：
-
-```bash
-docker compose --profile init run --rm wrapper-init
-```
-
-如果日志要求 2FA，在另一个终端写入当前六位验证码：
-
-```bash
-echo -n 240020 > rootfs/data/data/com.apple.android.music/files/2fa.txt
-```
-
-启动完整单账号方案：
-
-```bash
-docker compose --profile wrapper up -d --build
-```
-
-### 2B. 多账号 wrapper-manager 模式
-
-`docker-compose.yml` 从兄弟目录 `../wrapper-manager` 构建 manager。Manager 为创建隔离实例需要 PID namespace/chroot 能力，当前 Compose 会以 `privileged: true` 并添加 `SYS_ADMIN` 启动；请仅部署在你信任的主机。然后先克隆源码：
-
-```bash
-cd ..
-git clone https://github.com/WorldObservationLog/wrapper-manager.git
-cd applemusic-telegram-bot
-mkdir -p wrapper-manager-data
-```
-
-目录关系必须是：
-
-```text
-parent/
-├── applemusic-telegram-bot/
-└── wrapper-manager/
-```
-
-`config.yaml` 使用 shim 的兼容 TCP 端口：
-
-```yaml
-decrypt-m3u8-port: "wrapper-shim:10020"
-get-m3u8-port: "wrapper-shim:20020"
-```
-
-先启动 manager：
-
-```bash
-docker compose --profile manager up -d --build
-```
-
-然后登录至少一个 Apple ID：
-
-```bash
-make login
-make accounts
-```
-
-账号管理快捷命令：
-
-```bash
-make login-one USER=me@example.com
-make login-batch FILE=accounts.tsv
-make logout USERS="a@example.com b@example.com"
-make accounts
-```
-
-批量文件格式为每行 `AppleID<TAB>密码`；2FA 仍在终端交互输入。该文件包含明文密码，建议执行 `chmod 600 accounts.tsv`，并且不要提交到 Git。
-
-数据链路：
-
-```text
-bot ──TCP──> wrapper-shim ──gRPC──> wrapper-manager ──> wrapper instances
-```
-
-Shim 只负责 Bot 使用的 M3U8/Decrypt 数据面；登录、登出和状态查询由 `wmcli` / Makefile 完成。详细协议与限制见：
-
-- [`wrapper-shim/README.md`](./wrapper-shim/README.md)
-- [`tools/wrapper-manager-cli/README.md`](./tools/wrapper-manager-cli/README.md)
-
-### 3. 查看状态与日志
-
-```bash
+```sh
+docker compose up -d --build
 docker compose ps
-docker compose logs -f bot
+docker compose logs -f bot-2
 ```
 
-多账号模式还可以查看：
-
-```bash
-docker compose logs -f wrapper-manager wrapper-shim
-make accounts
-```
-
-### 4. 仅重建 Bot
-
-不重建 Wrapper 或 Telegram Bot API：
-
-```bash
-docker compose build bot
-docker compose up -d --no-deps --force-recreate bot
-```
-
-只重启、不重新构建：
-
-```bash
-docker compose restart bot
-```
-
-### 5. 在两种 Wrapper 模式之间切换
-
-先停止当前 Compose 项目（显式启用两个 profile，避免遗留容器），再修改 `config.yaml` 中的 Wrapper service name，最后启动目标 profile：
-
-```bash
-docker compose --profile wrapper --profile manager down
-
-# 单账号
-docker compose --profile wrapper up -d --build
-
-# 或多账号
-docker compose --profile manager up -d --build
-```
-
-不要同时运行两套 profile；它们提供相同语义的解密与 M3U8 服务。
+仅重建普通 Bot 可执行 `docker compose up -d --build --no-deps bot-2`。单独部署多账号组件时，参见 [wrapper-shim](wrapper-shim/README.md) 和 [wrapper-manager 管理 CLI](tools/wrapper-manager-cli/README.md)。
 
 ## Docker 单容器模式（可选）
 
@@ -431,6 +309,7 @@ applemusic-telegram-bot/
 │   └── mp4decrypt-fallback/        # 非 amd64 Docker 解密 fallback
 ├── internal/
 │   ├── app/                        # Telegram、任务队列、下载流水线
+│   │   └── miniapp/               # 随 Go 程序嵌入的 HTML、CSS 和 JavaScript
 │   ├── catalog/                    # Apple Music Catalog/艺人/策展人访问
 │   ├── cli/                        # CLI 会话与运行逻辑
 │   └── storage/                    # 缓存与持久化辅助
@@ -438,6 +317,7 @@ applemusic-telegram-bot/
 ├── wrapper-shim/                   # wrapper TCP 到 manager gRPC 的兼容层
 ├── tools/wrapper-manager-cli/      # manager 登录/登出/状态 CLI
 ├── docker-compose.yml
+├── docker-compose.miniapp.yml      # 可选的本机端口映射
 ├── config.example.yaml
 ├── Makefile
 └── Dockerfile
@@ -463,8 +343,8 @@ make wmcli-test
 
 ## 安全提示
 
-- 不要提交 `config.yaml`、`media-user-token`、Telegram Bot Token、Apple ID 密码或 `accounts.tsv`
-- `wrapper-manager` 的 `8080` 端口默认只绑定 `127.0.0.1`
+- 不要提交 `.env`、`config.yaml`、`media-user-token`、Telegram Bot Token、Apple ID 密码或 `accounts.tsv`
+- 独立部署 `wrapper-manager` 时，将管理端口限制在回环地址或受信网络
 - `wrapper-shim` 不提供认证或 TLS，应只运行在受信任的 Docker 网络
 - 本地 Telegram Bot API 使用 HTTP 时，只应通过受信任的容器网络访问
 

@@ -11,6 +11,41 @@ import (
 	"time"
 )
 
+func TestCatalogPages(t *testing.T) {
+	resetAMPAPITestState(t)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		query := request.URL.Query()
+		if query.Get("offset") != "20" || query.Get("limit") != "20" || query.Get("l") != "en-US" {
+			t.Errorf("unexpected pagination: %v", query)
+		}
+		switch request.URL.Path {
+		case "/v1/catalog/us/artists/456/albums":
+			fmt.Fprint(writer, `{"next":"next-albums","data":[{"id":"123"}]}`)
+		case "/v1/catalog/us/charts":
+			if query.Get("chart") != "most-played" {
+				t.Error("wrong chart")
+			}
+			fmt.Fprintf(writer, `{"results":{"%s":[{"next":"next-chart","data":[{"id":"101"}]}]}}`, query.Get("types"))
+		default:
+			t.Errorf("unexpected path: %s", request.URL.Path)
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	ampAPIBaseURL = server.URL
+	artist, err := ArtistAlbumsPage(t.Context(), "us", "456", "en-US", "test-token", 20, 20)
+	if err != nil || artist.Next != "next-albums" || len(artist.Data) != 1 || artist.Data[0].ID != "123" {
+		t.Fatalf("unexpected artist albums: %+v %v", artist, err)
+	}
+	for _, kind := range []string{"albums", "songs"} {
+		result, err := ChartsPage(t.Context(), "us", kind, "en-US", "test-token", 20, 20)
+		if err != nil || kind == "albums" && (result.Albums == nil || len(result.Albums.Data) != 1 || result.Albums.Next != "next-chart") ||
+			kind == "songs" && (result.Songs == nil || len(result.Songs.Data) != 1 || result.Songs.Next != "next-chart") {
+			t.Fatalf("unexpected chart: %+v %v", result, err)
+		}
+	}
+}
+
 func TestGetSongRespWithContextRetriesOnServerError(t *testing.T) {
 	resetAMPAPITestState(t)
 

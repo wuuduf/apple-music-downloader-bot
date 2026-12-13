@@ -1,0 +1,54 @@
+package app
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestReviewZipOutcome(test *testing.T) {
+	env := newE2EEnv(test, nil)
+	bot := env.start().bot
+	makeOutput := func(session *DownloadSession) error {
+		path := filepath.Join(env.dir, "sample.m4a")
+		session.LastDownloadedPaths = []string{path}
+		return os.WriteFile(path, []byte("local fixture"), 0600)
+	}
+	ok := bot.runDownloadWithContextResult(context.Background(), e2eChatID, makeOutput, false, false, 0, ChatDownloadSettings{}, transferModeZip, mediaTypeAlbum, "123", "us")
+	calls, _, _ := env.telegram.snapshot()
+	uploads := 0
+	for _, call := range calls {
+		if call.Method == "sendDocument" && len(call.File) > 0 {
+			uploads++
+		}
+	}
+	entries := bot.history.Entries(e2eChatID)
+	if !ok || len(entries) != 1 || uploads != 1 {
+		test.Fatal(ok, entries, uploads)
+	}
+	total, successes, failures := bot.history.Stats(e2eChatID)
+	test.Logf("returned=%v uploads=%d Result=%s Success=%v Stats(total,success,failed)=(%d,%d,%d)", ok, uploads, entries[0].Result, entries[0].Success, total, successes, failures)
+	if !entries[0].Success || total != 1 || successes != 1 || failures != 0 {
+		test.Error("successful ZIP recorded as failed")
+	}
+}
+
+func TestReviewQuotaWindow(test *testing.T) {
+	start := time.Unix(1700000000, 0)
+	now := start
+	limiter := newUserRateLimiter(true, 1, 4, 2)
+	limiter.now = func() time.Time { return now }
+	for _, elapsed := range []time.Duration{0, 23 * time.Hour, 24*time.Hour + time.Second, 24*time.Hour + 2*time.Second} {
+		now = start.Add(elapsed)
+		ok, _, _ := limiter.Allow(7)
+		test.Logf("elapsed=%s accepted=%v", elapsed, ok)
+		if elapsed <= 24*time.Hour+time.Second && !ok {
+			test.Fatal("expected the first three requests to be accepted")
+		}
+		if elapsed == 24*time.Hour+2*time.Second && ok {
+			test.Error("more than two requests accepted within the last 24h")
+		}
+	}
+}

@@ -34,6 +34,9 @@ func TestUserRateLimiterDailyQuota(t *testing.T) {
 	l.now = func() time.Time { return now }
 
 	for i := 0; i < 2; i++ {
+		if available := l.Status(1).Available; available != 2-i {
+			t.Fatalf("available=%d before action %d", available, i)
+		}
 		if ok, _, _ := l.Allow(1); !ok {
 			t.Fatalf("action %d within quota should be allowed", i)
 		}
@@ -42,6 +45,9 @@ func TestUserRateLimiterDailyQuota(t *testing.T) {
 		t.Fatalf("action beyond daily quota should be denied")
 	}
 	now = now.Add(24 * time.Hour)
+	if available := l.Status(1).Available; available != 2 {
+		t.Fatalf("available after reset=%d", available)
+	}
 	if ok, _, _ := l.Allow(1); !ok {
 		t.Fatalf("quota should reset after 24h")
 	}

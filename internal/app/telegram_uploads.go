@@ -690,6 +690,15 @@ func (e fileTooLargeError) Error() string { return e.msg }
 func (e fileTooLargeError) Is(target error) bool { return target == errTelegramFileTooLarge }
 
 func (b *TelegramBot) sendDocumentFileWithContext(ctx context.Context, chatID int64, filePath string, displayName string, replyToID int, status *DownloadStatus, cacheKey string) error {
+	return b.sendDocumentWithReceipt(ctx, chatID, filePath, displayName, replyToID, status, cacheKey, nil)
+}
+
+type documentReceipt struct {
+	attempted bool
+	messageID int
+}
+
+func (b *TelegramBot) sendDocumentWithReceipt(ctx context.Context, chatID int64, filePath string, displayName string, replyToID int, status *DownloadStatus, cacheKey string, receipt *documentReceipt) error {
 	if displayName == "" {
 		displayName = filepath.Base(filePath)
 	}
@@ -748,6 +757,12 @@ func (b *TelegramBot) sendDocumentFileWithContext(ctx context.Context, chatID in
 	}
 	req.ContentLength = contentLength
 	req.Header.Set("Content-Type", contentType)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if receipt != nil {
+		receipt.attempted = true
+	}
 	resp, err := b.client.Do(req)
 	if err != nil {
 		if watchdogStalled() {
@@ -760,6 +775,9 @@ func (b *TelegramBot) sendDocumentFileWithContext(ctx context.Context, chatID in
 	sent, err := decodeTelegramResponse[DocumentMessage](b, "sendDocument", resp.StatusCode, resp.Status, responseBody, sendDocumentErrorText)
 	if err != nil {
 		return annotateFilePartsInvalidError(err, info.Size(), b.maxFileBytes)
+	}
+	if receipt != nil {
+		receipt.messageID = sent.MessageID
 	}
 	if cacheKey != "" && sent.Document.FileID != "" {
 		b.storeCachedDocument(cacheKey, CachedDocument{

@@ -39,7 +39,7 @@ func telegramPersistentFiles(cacheFile string) map[string]bool {
 		return protected
 	}
 	stateFile := resolveTelegramStateFile(cacheFile)
-	paths := []string{cacheFile, stateFile, resolveTelegramHistoryFile(cacheFile, stateFile)}
+	paths := []string{cacheFile, stateFile, stateFile + ".quota.json", resolveTelegramHistoryFile(cacheFile, stateFile)}
 	for _, p := range append([]string(nil), paths...) {
 		paths = append(paths, p+legacyMigratedSuffix)
 	}

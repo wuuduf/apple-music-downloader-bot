@@ -17,20 +17,30 @@ type runtimeMetrics struct {
 	cleanupDeletedFiles   atomic.Uint64
 	cleanupDeletedBytes   atomic.Int64
 	queueFullDrops        atomic.Uint64
+	updatesReceived       atomic.Uint64
+	updatesDuplicate      atomic.Uint64
+	updatesCompleted      atomic.Uint64
+	updatesSkipped        atomic.Uint64
+	updateBatchesBlocked  atomic.Uint64
 
 	taskMu     sync.Mutex
 	taskTotals map[string]taskTypeLifecycleTotals
 }
 
 type runtimeMetricsSnapshot struct {
-	UploadSuccesses     uint64
-	UploadFailures      uint64
-	TelegramRetryAfter  uint64
-	ExternalCmdTimeouts uint64
-	CleanupDeletedFiles uint64
-	CleanupDeletedBytes int64
-	QueueFullDrops      uint64
-	TaskTypes           map[string]taskTypeLifecycleTotals
+	UploadSuccesses      uint64
+	UploadFailures       uint64
+	TelegramRetryAfter   uint64
+	ExternalCmdTimeouts  uint64
+	CleanupDeletedFiles  uint64
+	CleanupDeletedBytes  int64
+	QueueFullDrops       uint64
+	UpdatesReceived      uint64
+	UpdatesDuplicate     uint64
+	UpdatesCompleted     uint64
+	UpdatesSkipped       uint64
+	UpdateBatchesBlocked uint64
+	TaskTypes            map[string]taskTypeLifecycleTotals
 }
 
 type taskTypeLifecycleTotals struct {
@@ -165,13 +175,18 @@ func (m *runtimeMetrics) snapshot() runtimeMetricsSnapshot {
 		return runtimeMetricsSnapshot{}
 	}
 	snapshot := runtimeMetricsSnapshot{
-		UploadSuccesses:     m.uploadSuccesses.Load(),
-		UploadFailures:      m.uploadFailures.Load(),
-		TelegramRetryAfter:  m.telegramRetryAfterHit.Load(),
-		ExternalCmdTimeouts: m.externalCmdTimeouts.Load(),
-		CleanupDeletedFiles: m.cleanupDeletedFiles.Load(),
-		CleanupDeletedBytes: m.cleanupDeletedBytes.Load(),
-		QueueFullDrops:      m.queueFullDrops.Load(),
+		UploadSuccesses:      m.uploadSuccesses.Load(),
+		UploadFailures:       m.uploadFailures.Load(),
+		TelegramRetryAfter:   m.telegramRetryAfterHit.Load(),
+		ExternalCmdTimeouts:  m.externalCmdTimeouts.Load(),
+		CleanupDeletedFiles:  m.cleanupDeletedFiles.Load(),
+		CleanupDeletedBytes:  m.cleanupDeletedBytes.Load(),
+		QueueFullDrops:       m.queueFullDrops.Load(),
+		UpdatesReceived:      m.updatesReceived.Load(),
+		UpdatesDuplicate:     m.updatesDuplicate.Load(),
+		UpdatesCompleted:     m.updatesCompleted.Load(),
+		UpdatesSkipped:       m.updatesSkipped.Load(),
+		UpdateBatchesBlocked: m.updateBatchesBlocked.Load(),
 	}
 	m.taskMu.Lock()
 	if len(m.taskTotals) > 0 {

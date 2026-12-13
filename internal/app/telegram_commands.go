@@ -9,7 +9,7 @@ func (b *TelegramBot) handleCommandWithContext(chatID int64, chatType string, us
 	cmd = normalizeTelegramBotCommand(cmd)
 	switch cmd {
 	case "start", "help":
-		_ = b.sendMessage(chatID, b.botHelpTextForChat(chatID, userID), nil)
+		_ = b.sendMessage(chatID, b.botHelpTextForChat(chatID, userID), b.miniApp.privateButton(chatType, chatID, userID))
 	case "amwhoami":
 		_ = b.sendMessageWithReply(chatID, formatWhoAmIText(userID, chatID), nil, replyToID)
 	case "status":

@@ -172,6 +172,15 @@ func TestTelegramRuntimeStateDoesNotPersistOrphanInflightKeys(t *testing.T) {
 	}
 }
 
+func restoreRuntimeStateForTest(test *testing.T, bot *TelegramBot) {
+	test.Helper()
+	state, err := bot.readRuntimeState()
+	if err != nil || state == nil {
+		test.Fatalf("read runtime state: state present=%t, error=%v", state != nil, err)
+	}
+	bot.applyRuntimeState(state)
+}
+
 func TestTelegramRuntimeStateRestoreQueuesRecoveredRequests(t *testing.T) {
 	tmpDir := t.TempDir()
 	statePath := filepath.Join(tmpDir, "telegram-state.json")
@@ -214,7 +223,7 @@ func TestTelegramRuntimeStateRestoreQueuesRecoveredRequests(t *testing.T) {
 		downloadQueue:      make(chan *downloadRequest, 2),
 		stateSave:          make(chan struct{}, 1),
 	}
-	b.restoreRuntimeState()
+	restoreRuntimeStateForTest(t, b)
 
 	if len(b.downloadQueue) != 1 {
 		t.Fatalf("expected recovered request in queue, got %d", len(b.downloadQueue))
@@ -269,7 +278,7 @@ func TestTelegramRuntimeStateRestoreSchedulesAutoDeleteTimers(t *testing.T) {
 		autoDeleteSticky:   make(map[string]bool),
 		autoDeleteDeadline: make(map[string]time.Time),
 	}
-	b.restoreRuntimeState()
+	restoreRuntimeStateForTest(t, b)
 	defer b.clearAllAutoDeleteMessages()
 
 	key := autoDeleteKey(2024, 88)
@@ -325,7 +334,7 @@ func TestTelegramRuntimeStateRestoreRecoversUserAccessState(t *testing.T) {
 		autoDeleteSticky:     make(map[string]bool),
 		autoDeleteDeadline:   make(map[string]time.Time),
 	}
-	b.restoreRuntimeState()
+	restoreRuntimeStateForTest(t, b)
 
 	if !b.isUserWhitelistEnabled() {
 		t.Fatalf("expected whitelist mode restored")
@@ -368,7 +377,7 @@ func TestTelegramRuntimeStateRestoreIgnoresLegacyOrphanInflightKeys(t *testing.T
 		downloadQueue:      make(chan *downloadRequest, 1),
 		stateSave:          make(chan struct{}, 1),
 	}
-	b.restoreRuntimeState()
+	restoreRuntimeStateForTest(t, b)
 
 	if len(b.inflightDownloads) != 0 {
 		t.Fatalf("expected legacy orphan inflight keys to be ignored, got %+v", b.inflightDownloads)
@@ -417,7 +426,7 @@ func TestTelegramRuntimeStateRestoreQueuesRecoveredHeavyTaskRequests(t *testing.
 		downloadQueue:      make(chan *downloadRequest, 2),
 		stateSave:          make(chan struct{}, 1),
 	}
-	b.restoreRuntimeState()
+	restoreRuntimeStateForTest(t, b)
 
 	if len(b.downloadQueue) != 1 {
 		t.Fatalf("expected recovered heavy request in queue, got %d", len(b.downloadQueue))
@@ -534,6 +543,11 @@ func TestServeMetricsHTTP(t *testing.T) {
 	appRuntimeMetrics.recordExternalCommandTimeout()
 	appRuntimeMetrics.recordCleanupRemoval(2048)
 	appRuntimeMetrics.recordQueueFullDrop()
+	appRuntimeMetrics.updatesReceived.Add(8)
+	appRuntimeMetrics.updatesDuplicate.Add(2)
+	appRuntimeMetrics.updatesCompleted.Add(5)
+	appRuntimeMetrics.updatesSkipped.Add(1)
+	appRuntimeMetrics.updateBatchesBlocked.Add(1)
 	appRuntimeMetrics.recordTaskQueued(telegramTaskCover)
 	appRuntimeMetrics.recordTaskStarted(telegramTaskCover)
 	appRuntimeMetrics.recordTaskFinished(telegramTaskCover)
@@ -568,6 +582,11 @@ func TestServeMetricsHTTP(t *testing.T) {
 		"amdl_telegram_upload_success_total 1",
 		"amdl_telegram_upload_failure_total 1",
 		"amdl_telegram_queue_full_drop_total 1",
+		"amdl_telegram_updates_received_total 8",
+		"amdl_telegram_updates_duplicate_total 2",
+		"amdl_telegram_updates_completed_total 5",
+		"amdl_telegram_updates_skipped_total 1",
+		"amdl_telegram_update_batches_blocked_total 1",
 		`amdl_telegram_task_queued_current{task_type="cover"} 1`,
 		`amdl_telegram_task_running_current{task_type="cover"} 1`,
 		`amdl_telegram_task_enqueued_total{task_type="cover"} 1`,
@@ -1440,6 +1459,71 @@ func TestCancelChatRequestCancelsRunningRequest(t *testing.T) {
 	}
 }
 
+func TestCancelChatRequestRequiresRunningCancelFunc(t *testing.T) {
+	bot := &TelegramBot{activeRequests: map[string]telegramPersistedRequest{
+		"interrupted": {RequestID: "interrupted", ChatID: 42, State: "running"},
+	}}
+	if _, ok := bot.cancelChatRequest(42, "interrupted"); ok {
+		t.Fatal("reported cancellation without a running task to signal")
+	}
+}
+
+func TestCancelChatRequestRacesWorkerStart(test *testing.T) {
+	const id = "handoff"
+	for range 100 {
+		bot := &TelegramBot{activeRequests: map[string]telegramPersistedRequest{
+			id: {RequestID: id, ChatID: 42, State: "queued"},
+		}}
+		taskCtx, cancel := context.WithCancel(test.Context())
+		started := make(chan bool, 1)
+		go func() { started <- bot.beginQueuedRequest(id, cancel) }()
+		state, ok := bot.cancelChatRequest(42, id)
+		running := <-started
+		wasCancelled := taskCtx.Err() == context.Canceled
+		cancel()
+		if !ok || !running && state != "queued" || running && (state != "running" || !wasCancelled) {
+			test.Fatalf("cancel=%s ok=%t running=%t context cancelled=%t", state, ok, running, wasCancelled)
+		}
+		bot.finishRequest(id, true)
+		if len(bot.activeRequests)+len(bot.runningRequestCtx)+len(bot.canceledRequestIDs) != 0 {
+			test.Fatal("cancelled task retained after worker handoff")
+		}
+	}
+}
+
+func TestCancelChatRequestDuringShutdownIsNotRecovered(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	bot := &TelegramBot{shutdownCtx: ctx, downloadQueue: make(chan *downloadRequest, 1), workerLimit: 1}
+	bot.queueCond = sync.NewCond(&bot.queueMu)
+	started := make(chan struct{})
+	request := &downloadRequest{requestID: "cancel-me", chatID: 42, taskType: telegramTaskCover,
+		mediaType: mediaTypeAlbum, mediaID: "123", run: func(_ *TelegramBot, taskCtx context.Context) error {
+			close(started)
+			<-taskCtx.Done()
+			<-ctx.Done()
+			return nil
+		},
+	}
+	bot.trackQueuedRequest(request)
+	bot.downloadQueue <- request
+	bot.startDownloadWorker()
+	defer bot.stopDownloadWorkers()
+	defer stop()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not start")
+	}
+	if state, ok := bot.cancelChatRequest(42, request.requestID); !ok || state != "running" {
+		t.Fatalf("cancel running task: %q %v", state, ok)
+	}
+	stop()
+	bot.stopDownloadWorkers()
+	if len(bot.buildRuntimeStateSnapshot().Requests) != 0 || len(bot.runningRequestCtx) != 0 {
+		t.Fatal("user-cancelled request survived shutdown")
+	}
+}
+
 func TestWorkerSkipsCanceledQueuedRequest(t *testing.T) {
 	var ran bool
 	b := &TelegramBot{
@@ -1535,13 +1619,23 @@ func TestAppendRuntimeErrorLogWritesFile(t *testing.T) {
 }
 
 func TestTelegramLoopReturnsAfterConsecutiveGetUpdatesErrors(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if strings.HasSuffix(request.URL.Path, "/deleteWebhook") {
+			fmt.Fprint(writer, `{"ok":true,"result":true}`)
+			return
+		}
+		polls.Add(1)
+		http.Error(writer, "poll unavailable", http.StatusBadGateway)
+	}))
+	defer server.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	b := &TelegramBot{
 		token:                   "test-token",
-		apiBase:                 "http://127.0.0.1:1",
-		client:                  &http.Client{Timeout: 30 * time.Millisecond},
-		pollClient:              &http.Client{Timeout: 30 * time.Millisecond},
+		apiBase:                 server.URL,
+		client:                  server.Client(),
+		pollClient:              server.Client(),
 		shutdownCtx:             ctx,
 		shutdownCancel:          cancel,
 		getUpdatesErrorDelay:    1 * time.Millisecond,
@@ -1557,6 +1651,28 @@ func TestTelegramLoopReturnsAfterConsecutiveGetUpdatesErrors(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("telegram loop did not stop after consecutive getUpdates errors")
+	}
+	if polls.Load() != 3 {
+		t.Fatalf("getUpdates calls = %d, want 3", polls.Load())
+	}
+}
+
+func TestTelegramLoopDoesNotPollAfterFailedPendingDrop(t *testing.T) {
+	withConfigForTest(t, func() { Config.TelegramDropPendingUpdatesOnStart = new(true) })
+	var deletes, polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if strings.HasSuffix(request.URL.Path, "/deleteWebhook") {
+			deletes.Add(1)
+		} else {
+			polls.Add(1)
+		}
+		http.Error(writer, "unavailable", http.StatusBadGateway)
+	}))
+	defer server.Close()
+	bot := &TelegramBot{client: server.Client(), apiBase: server.URL, getUpdatesRestartAfter: 1}
+	bot.loop()
+	if deletes.Load() != 1 || polls.Load() != 0 {
+		t.Fatalf("deleteWebhook calls = %d, getUpdates calls = %d", deletes.Load(), polls.Load())
 	}
 }
 

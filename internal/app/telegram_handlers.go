@@ -70,15 +70,18 @@ func (b *TelegramBot) allowUserAction(chatID, userID int64, replyToID int) bool 
 	if b.isAdminUser(userID) {
 		return true
 	}
-	ok, retryAfter, reason := b.userLimiter.Allow(userID)
+	var chargedAt time.Time
+	ok, retryAfter, reason := b.userLimiter.charge(userID, &chargedAt)
 	if ok {
 		if b.userLimiter.enabled && userID > 0 {
-			b.beginActionCharge(chatID, userID)
+			b.beginActionCharge(chatID, userID, chargedAt)
 		}
 		return true
 	}
 	msg := "Rate limit exceeded"
-	if strings.TrimSpace(reason) != "" {
+	if reason == "quota storage unavailable" {
+		msg = "Quota storage unavailable"
+	} else if strings.TrimSpace(reason) != "" {
 		msg = msg + ": " + reason
 	}
 	if retryAfter > 0 {

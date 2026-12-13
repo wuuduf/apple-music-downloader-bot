@@ -17,6 +17,7 @@ const (
 	defaultTaskWorkerLimit                    = 1
 	maxTaskWorkerLimit                        = 4
 	downloadWorkerPoolSize                    = 4
+	recoveryQueueSize                         = defaultQueueSize + downloadWorkerPoolSize
 	defaultBackgroundTaskLimit                = 4
 	artistSongsProgressNotifyStep             = 50
 	pendingTTL                                = 10 * time.Minute
@@ -172,6 +173,7 @@ func applyTelegramAudioEmbeddingPolicy(session *DownloadSession, settings ChatDo
 }
 
 type TelegramBot struct {
+	miniApp    *miniApp
 	token      string
 	apiBase    string
 	proxyInfo  string
@@ -267,13 +269,11 @@ type TelegramBot struct {
 	actionCharges  map[int64]*actionCharge
 	history        *downloadHistory
 
-	requestStateMu sync.Mutex
-	activeRequests map[string]telegramPersistedRequest
-	requestSeq     atomic.Uint64
-
-	requestCancelMu    sync.Mutex
+	requestStateMu     sync.Mutex
+	activeRequests     map[string]telegramPersistedRequest
 	runningRequestCtx  map[string]context.CancelFunc
 	canceledRequestIDs map[string]struct{}
+	requestSeq         atomic.Uint64
 
 	stateFile string
 	stateMu   sync.Mutex
@@ -439,11 +439,12 @@ type InlineKeyboardMarkup struct {
 }
 
 type InlineKeyboardButton struct {
-	Text                         string  `json:"text"`
-	CallbackData                 string  `json:"callback_data,omitempty"`
-	SwitchInlineQuery            *string `json:"switch_inline_query,omitempty"`
-	SwitchInlineQueryCurrentChat *string `json:"switch_inline_query_current_chat,omitempty"`
-	Url                          string  `json:"url,omitempty"`
+	WebApp                       *webAppInfo `json:"web_app,omitempty"`
+	Text                         string      `json:"text"`
+	CallbackData                 string      `json:"callback_data,omitempty"`
+	SwitchInlineQuery            *string     `json:"switch_inline_query,omitempty"`
+	SwitchInlineQueryCurrentChat *string     `json:"switch_inline_query_current_chat,omitempty"`
+	Url                          string      `json:"url,omitempty"`
 }
 
 type ReplyKeyboardMarkup struct {

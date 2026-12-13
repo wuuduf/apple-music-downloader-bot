@@ -7,13 +7,16 @@ import (
 )
 
 func (b *TelegramBot) loop() {
-	if err := b.dropPendingUpdatesOnStart(); err != nil {
+	if err := b.deleteWebhookOnStart(); err != nil {
 		if b.isShuttingDown() {
 			return
 		}
-		logErrorf("startup drop-pending-updates failed: %v", err)
+		logErrorf("startup deleteWebhook failed: %v", err)
+		if dropPendingUpdatesOnStart() {
+			return
+		}
 	}
-	offset := b.consumePendingUpdatesOnStart()
+	offset := 0
 	lastConflictHint := time.Time{}
 	consecutiveErrors := 0
 	dispatcher := newUpdateDispatcher(b.shutdownContext(), telegramUpdateConcurrency(), b.dispatchUpdateSafely)
@@ -55,13 +58,35 @@ func (b *TelegramBot) loop() {
 			continue
 		}
 		consecutiveErrors = 0
-		for _, upd := range updates {
-			if upd.UpdateID >= offset {
-				offset = upd.UpdateID + 1
-			}
-			dispatcher.Submit(upd)
+		next, accepted := dispatcher.submitPolled(updates, offset)
+		if !accepted {
+			return
 		}
+		offset = next
 	}
+}
+
+func (d *updateDispatcher) submitPolled(updates []Update, offset int) (int, bool) {
+	if len(updates) == 0 {
+		return offset, true
+	}
+	d.metrics.updatesReceived.Add(uint64(len(updates)))
+	next := offset
+	seen := make(map[int]bool, len(updates))
+	fresh := updates[:0]
+	for _, update := range updates {
+		if update.UpdateID < offset || seen[update.UpdateID] {
+			continue
+		}
+		seen[update.UpdateID] = true
+		fresh = append(fresh, update)
+		next = max(next, update.UpdateID+1)
+	}
+	d.metrics.updatesDuplicate.Add(uint64(len(updates) - len(fresh)))
+	if !d.SubmitBatch(fresh) {
+		return offset, false
+	}
+	return next, true
 }
 
 func updateReplyContext(upd Update) (int64, int) {
@@ -105,9 +130,14 @@ var deleteWebhookErrorText = telegramErrorText(
 	telegramErrorDescription("deleteWebhook"),
 )
 
-func (b *TelegramBot) dropPendingUpdatesOnStart() error {
+func dropPendingUpdatesOnStart() bool {
+	option := Config.TelegramDropPendingUpdatesOnStart
+	return option == nil || *option
+}
+
+func (b *TelegramBot) deleteWebhookOnStart() error {
 	payload := map[string]any{
-		"drop_pending_updates": true,
+		"drop_pending_updates": dropPendingUpdatesOnStart(),
 	}
 	_, err := callTelegramJSON[telegramNoResult](b.operationContext(), b, "deleteWebhook", payload, deleteWebhookErrorText)
 	if apiErr, ok := asTelegramAPIError(err); ok && apiErr.StatusCode == http.StatusOK && !apiErr.Decoded {
@@ -115,32 +145,4 @@ func (b *TelegramBot) dropPendingUpdatesOnStart() error {
 		return nil
 	}
 	return err
-}
-
-func (b *TelegramBot) consumePendingUpdatesOnStart() int {
-	offset := 0
-	skipped := 0
-	for {
-		updates, err := b.getUpdatesWithOptions(offset, 0, 100)
-		if err != nil {
-			logErrorf("startup pending-update check failed: %v", err)
-			return offset
-		}
-		if len(updates) == 0 {
-			break
-		}
-		for _, upd := range updates {
-			if upd.UpdateID >= offset {
-				offset = upd.UpdateID + 1
-				skipped++
-			}
-		}
-		if len(updates) < 100 {
-			break
-		}
-	}
-	if skipped > 0 {
-		logInfof("Skipped %d pending updates on startup.", skipped)
-	}
-	return offset
 }

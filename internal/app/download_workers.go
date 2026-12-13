@@ -32,16 +32,11 @@ func (b *TelegramBot) startDownloadWorker() {
 					for (b.activeWorkers >= b.workerLimit || ticket != b.queueNextTicket) && !b.isRequestCanceled(req.requestID) && !b.isShuttingDown() {
 						b.queueCond.Wait()
 					}
-					canceled := b.consumeCanceledRequest(req.requestID)
-					if canceled || b.isShuttingDown() {
+					reqCtx, reqCancel := context.WithCancel(b.operationContext())
+					if !b.beginQueuedRequest(req.requestID, reqCancel) {
 						b.finishQueueTicketLocked(ticket)
 						b.queueMu.Unlock()
-						// A request skipped only because the bot is stopping
-						// stays in the persisted state, so the next start
-						// re-queues it. One the user canceled is forgotten.
-						if canceled && strings.TrimSpace(req.requestID) != "" {
-							b.untrackRequest(req.requestID)
-						}
+						reqCancel()
 						if strings.TrimSpace(req.inflightKey) != "" {
 							b.releaseInflightDownload(req.inflightKey)
 						}
@@ -89,15 +84,10 @@ func (b *TelegramBot) startDownloadWorker() {
 					}()
 
 					defer func() {
-						if strings.TrimSpace(req.requestID) != "" {
-							b.clearRunningRequestCancel(req.requestID)
-						}
 						// A task cut short by shutdown stays tracked and is
 						// retried after the restart (recovery gives up after
 						// maxRecoveredRequestAttempts interruptions).
-						if strings.TrimSpace(req.requestID) != "" && !interruptedByShutdown {
-							b.untrackRequest(req.requestID)
-						}
+						b.finishRequest(req.requestID, interruptedByShutdown)
 						if strings.TrimSpace(req.inflightKey) != "" {
 							b.releaseInflightDownload(req.inflightKey)
 						}
@@ -109,16 +99,7 @@ func (b *TelegramBot) startDownloadWorker() {
 						b.queueMu.Unlock()
 					}()
 
-					reqCtx := b.operationContext()
-					var reqCancel context.CancelFunc
-					if strings.TrimSpace(req.requestID) != "" {
-						reqCtx, reqCancel = context.WithCancel(b.operationContext())
-						b.registerRunningRequestCancel(req.requestID, reqCancel)
-						b.markRequestRunning(req.requestID)
-					}
-					if reqCancel != nil {
-						defer reqCancel()
-					}
+					defer reqCancel()
 					b.runQueuedRequestWithContext(req, reqCtx)
 					interruptedByShutdown = b.isShuttingDown()
 				}()

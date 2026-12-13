@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // actionCharge tracks what happened to the tasks started by one
@@ -12,18 +13,19 @@ import (
 // dispatcher, so the charge registered for a chat always belongs to the
 // message currently being handled in it.
 type actionCharge struct {
-	userID   int64
-	accepted int
-	rejected int
+	userID    int64
+	chargedAt time.Time
+	accepted  int
+	rejected  int
 }
 
-func (b *TelegramBot) beginActionCharge(chatID, userID int64) {
+func (b *TelegramBot) beginActionCharge(chatID, userID int64, chargedAt time.Time) {
 	b.actionChargeMu.Lock()
 	defer b.actionChargeMu.Unlock()
 	if b.actionCharges == nil {
 		b.actionCharges = make(map[int64]*actionCharge)
 	}
-	b.actionCharges[chatID] = &actionCharge{userID: userID}
+	b.actionCharges[chatID] = &actionCharge{userID: userID, chargedAt: chargedAt}
 }
 
 // noteActionQueued records whether a task for chatID was queued (accepted)
@@ -52,7 +54,7 @@ func (b *TelegramBot) finishActionCharge(chatID int64) {
 	delete(b.actionCharges, chatID)
 	b.actionChargeMu.Unlock()
 	if charge != nil && charge.accepted == 0 && charge.rejected > 0 {
-		b.userLimiter.Refund(charge.userID)
+		b.userLimiter.refund(charge.userID, charge.chargedAt)
 	}
 }
 
@@ -83,7 +85,7 @@ func (b *TelegramBot) formatQuotaText(chatID, userID int64) string {
 		if status.DailyQuota > 0 {
 			lines = append(lines, fmt.Sprintf("Used in the last 24h: %d/%d", status.DailyUsed, status.DailyQuota))
 			if status.DailyUsed > 0 {
-				lines = append(lines, fmt.Sprintf("Daily quota resets in: %s", formatRetryAfter(status.DailyResetIn)))
+				lines = append(lines, fmt.Sprintf("Next daily slot in: %s", formatRetryAfter(status.DailyResetIn)))
 			}
 		} else {
 			lines = append(lines, "Daily quota: unlimited")
@@ -98,7 +100,7 @@ func (b *TelegramBot) formatQuotaText(chatID, userID int64) string {
 		if status.DailyQuota > 0 {
 			lines = append(lines, fmt.Sprintf("24 小时内已用：%d/%d", status.DailyUsed, status.DailyQuota))
 			if status.DailyUsed > 0 {
-				lines = append(lines, fmt.Sprintf("每日额度重置：%s 后", formatRetryAfter(status.DailyResetIn)))
+				lines = append(lines, fmt.Sprintf("下一笔额度恢复：%s 后", formatRetryAfter(status.DailyResetIn)))
 			}
 		} else {
 			lines = append(lines, "每日额度：不限")

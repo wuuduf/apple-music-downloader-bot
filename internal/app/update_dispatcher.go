@@ -30,13 +30,14 @@ type updateDispatcher struct {
 	perChat  int
 	maxTotal int
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	queues  map[int64][]Update
-	total   int
-	closed  bool
-	wg      sync.WaitGroup
-	dropped uint64
+	mu       sync.Mutex
+	cond     *sync.Cond
+	queues   map[int64][]Update
+	total    int
+	closed   bool
+	wg       sync.WaitGroup
+	stopWake func() bool
+	metrics  *runtimeMetrics
 }
 
 func newUpdateDispatcher(ctx context.Context, concurrency int, handle func(Update)) *updateDispatcher {
@@ -53,8 +54,14 @@ func newUpdateDispatcher(ctx context.Context, concurrency int, handle func(Updat
 		perChat:  defaultUpdateQueuePerChat,
 		maxTotal: defaultUpdateQueueTotal,
 		queues:   make(map[int64][]Update),
+		metrics:  appRuntimeMetrics,
 	}
 	d.cond = sync.NewCond(&d.mu)
+	d.stopWake = context.AfterFunc(ctx, func() {
+		d.mu.Lock()
+		d.cond.Broadcast()
+		d.mu.Unlock()
+	})
 	return d
 }
 
@@ -79,32 +86,44 @@ func updateDispatchKey(upd Update) int64 {
 	return 0
 }
 
-// Submit queues an update for its chat. It returns false when the update was
-// dropped because the dispatcher is closed or the chat's backlog is full.
 func (d *updateDispatcher) Submit(upd Update) bool {
-	key := updateDispatchKey(upd)
+	return d.SubmitBatch([]Update{upd})
+}
+
+func (d *updateDispatcher) SubmitBatch(pending []Update) bool {
 	d.mu.Lock()
-	for d.total >= d.maxTotal && !d.closed && d.ctx.Err() == nil {
+	defer d.mu.Unlock()
+	blocked := false
+	for len(pending) > 0 {
+		if d.closed || d.ctx.Err() != nil {
+			d.metrics.updatesSkipped.Add(uint64(len(pending)))
+			return false
+		}
+		remaining := pending[:0]
+		for _, update := range pending {
+			key := updateDispatchKey(update)
+			queue, active := d.queues[key]
+			if d.total >= d.maxTotal || len(queue) >= d.perChat {
+				remaining = append(remaining, update)
+				continue
+			}
+			d.queues[key] = append(queue, update)
+			d.total++
+			if !active {
+				d.wg.Add(1)
+				go d.drain(key)
+			}
+		}
+		if len(remaining) == 0 {
+			return true
+		}
+		if !blocked {
+			d.metrics.updateBatchesBlocked.Add(1)
+			blocked = true
+		}
+		pending = remaining
 		d.cond.Wait()
 	}
-	if d.closed || d.ctx.Err() != nil {
-		d.mu.Unlock()
-		return false
-	}
-	queue, active := d.queues[key]
-	if len(queue) >= d.perChat {
-		d.dropped++
-		d.mu.Unlock()
-		logErrorf("telegram update %d dropped: chat %d backlog is full (%d pending)", upd.UpdateID, key, d.perChat)
-		return false
-	}
-	d.queues[key] = append(queue, upd)
-	d.total++
-	if !active {
-		d.wg.Add(1)
-		go d.drain(key)
-	}
-	d.mu.Unlock()
 	return true
 }
 
@@ -115,6 +134,7 @@ func (d *updateDispatcher) drain(key int64) {
 		queue := d.queues[key]
 		if len(queue) == 0 || d.ctx.Err() != nil {
 			// Shutting down: skip updates that have not started yet.
+			d.metrics.updatesSkipped.Add(uint64(len(queue)))
 			d.total -= len(queue)
 			delete(d.queues, key)
 			d.cond.Broadcast()
@@ -129,8 +149,13 @@ func (d *updateDispatcher) drain(key int64) {
 		case <-d.ctx.Done():
 			continue
 		}
+		if d.ctx.Err() != nil {
+			<-d.sem
+			continue
+		}
 		d.handle(upd)
 		<-d.sem
+		d.metrics.updatesCompleted.Add(1)
 
 		d.mu.Lock()
 		// Keep the entry (possibly empty) so concurrent Submits see the chat
@@ -145,6 +170,7 @@ func (d *updateDispatcher) drain(key int64) {
 // Close stops accepting updates and waits up to timeout for running handlers.
 // It reports whether every handler finished in time.
 func (d *updateDispatcher) Close(timeout time.Duration) bool {
+	d.stopWake()
 	d.mu.Lock()
 	d.closed = true
 	d.cond.Broadcast()

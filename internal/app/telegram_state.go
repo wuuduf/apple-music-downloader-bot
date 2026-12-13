@@ -197,13 +197,24 @@ func (b *TelegramBot) trackQueuedRequest(req *downloadRequest) {
 	b.requestStateSave()
 }
 
-func (b *TelegramBot) markRequestRunning(requestID string) {
-	if b == nil || strings.TrimSpace(requestID) == "" {
-		return
-	}
+func (b *TelegramBot) beginQueuedRequest(requestID string, cancel context.CancelFunc) bool {
 	b.requestStateMu.Lock()
+	if _, canceled := b.canceledRequestIDs[requestID]; canceled {
+		delete(b.canceledRequestIDs, requestID)
+		delete(b.activeRequests, requestID)
+		b.requestStateMu.Unlock()
+		return false
+	}
+	if b.isShuttingDown() {
+		b.requestStateMu.Unlock()
+		return false
+	}
 	record, ok := b.activeRequests[requestID]
 	if ok {
+		if b.runningRequestCtx == nil {
+			b.runningRequestCtx = make(map[string]context.CancelFunc)
+		}
+		b.runningRequestCtx[requestID] = cancel
 		record.State = "running"
 		record.Attempts++
 		record.UpdatedAt = time.Now()
@@ -214,17 +225,26 @@ func (b *TelegramBot) markRequestRunning(requestID string) {
 		appRuntimeMetrics.recordTaskStarted(record.TaskType)
 		b.requestStateSave()
 	}
+	return true
 }
 
 func (b *TelegramBot) untrackRequest(requestID string) {
+	b.finishRequest(requestID, false)
+}
+
+func (b *TelegramBot) finishRequest(requestID string, keepForRecovery bool) {
 	if b == nil || strings.TrimSpace(requestID) == "" {
 		return
 	}
 	b.requestStateMu.Lock()
+	delete(b.runningRequestCtx, requestID)
+	delete(b.canceledRequestIDs, requestID)
 	_, existed := b.activeRequests[requestID]
-	delete(b.activeRequests, requestID)
+	if !keepForRecovery {
+		delete(b.activeRequests, requestID)
+	}
 	b.requestStateMu.Unlock()
-	if existed {
+	if existed && !keepForRecovery {
 		b.requestStateSave()
 	}
 }
@@ -441,28 +461,25 @@ func (b *TelegramBot) buildRuntimeStateSnapshot() telegramPersistedState {
 	return state
 }
 
-func (b *TelegramBot) restoreRuntimeState() {
-	if b == nil || strings.TrimSpace(b.stateFile) == "" {
-		return
-	}
-	var state telegramPersistedState
-	var err error
+func (b *TelegramBot) readRuntimeState() (*telegramPersistedState, error) {
 	if b.store != nil {
-		var found bool
-		state, found, err = b.store.loadRuntimeState()
-		if err == nil && !found {
-			return
+		state, found, err := b.store.loadRuntimeState()
+		if err != nil || !found {
+			return nil, err
 		}
-	} else {
-		state, err = loadRuntimeStateFromFile(b.stateFile)
+		return &state, nil
+	}
+	state, err := loadRuntimeStateFromFile(b.stateFile)
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
 	if err != nil {
-		if !os.IsNotExist(err) {
-			logErrorf("telegram runtime state load failed: %v", err)
-		}
-		return
+		return nil, err
 	}
+	return &state, nil
+}
 
+func (b *TelegramBot) applyRuntimeState(state *telegramPersistedState) {
 	b.pendingMu.Lock()
 	b.pending = make(map[int64]map[int]*PendingSelection)
 	for chatID, pendingMap := range state.Pending {
@@ -611,6 +628,7 @@ func (b *TelegramBot) restoreRuntimeState() {
 	}
 	b.inflightMu.Unlock()
 
+	sortTrackedRequests(state.Requests)
 	b.requestStateMu.Lock()
 	b.activeRequests = make(map[string]telegramPersistedRequest)
 	requestInflightKeys := make([]string, 0, len(state.Requests))
@@ -618,6 +636,7 @@ func (b *TelegramBot) restoreRuntimeState() {
 		if strings.TrimSpace(request.RequestID) == "" {
 			continue
 		}
+		request.State = "queued"
 		b.activeRequests[request.RequestID] = request
 		if strings.TrimSpace(request.InflightKey) != "" {
 			requestInflightKeys = append(requestInflightKeys, strings.TrimSpace(request.InflightKey))
@@ -654,7 +673,7 @@ func (b *TelegramBot) restoreRuntimeState() {
 			b.untrackRequest(request.RequestID)
 			continue
 		}
-		if b.trySendDownloadRequest(req) {
+		if b.tryQueueDownloadRequest(req, recoveryQueueSize) {
 			recovered++
 		} else {
 			dropped++
@@ -678,13 +697,18 @@ func loadRuntimeStateFromFile(path string) (telegramPersistedState, error) {
 	if err != nil {
 		return state, err
 	}
-	if len(payload) == 0 {
-		return state, nil
-	}
+	return decodeRuntimeState(payload)
+}
+
+func decodeRuntimeState(payload []byte) (telegramPersistedState, error) {
+	var state *telegramPersistedState
 	if err := json.Unmarshal(payload, &state); err != nil {
-		return state, err
+		return telegramPersistedState{}, err
 	}
-	return state, nil
+	if state == nil {
+		return telegramPersistedState{}, fmt.Errorf("runtime state is null")
+	}
+	return *state, nil
 }
 
 func (b *TelegramBot) buildRecoveredDownloadRequest(request telegramPersistedRequest) (*downloadRequest, error) {

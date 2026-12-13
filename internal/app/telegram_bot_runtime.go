@@ -56,6 +56,10 @@ func runTelegramBot(appleToken string) {
 			appleTokenAuto = true
 		}
 		bot := newTelegramBot(botToken, appleToken, appleTokenAuto)
+		if bot == nil {
+			logErrorf("Telegram bot stopped because persisted runtime state or storage is unavailable")
+			return
+		}
 		setRuntimeErrorLogPath(bot.errorLogFile)
 		logInfof("Telegram bot started. Waiting for updates...")
 		logInfof("Telegram API base: %s (proxy=%s, api timeout=%s, poll timeout=%s)", bot.apiBase, bot.proxyInfo, bot.client.Timeout, bot.pollClient.Timeout)
@@ -162,6 +166,7 @@ func (b *TelegramBot) startRuntimeLoop() <-chan struct{} {
 // for the next runtime.
 func (b *TelegramBot) shutdownRuntime(loopDone <-chan struct{}) {
 	b.requestShutdown()
+	b.miniApp.stop()
 	closeHTTPIdleConnections(b.pollClient)
 	closeHTTPIdleConnections(b.client)
 	select {

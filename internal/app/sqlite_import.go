@@ -17,32 +17,32 @@ const legacyMigratedSuffix = ".migrated"
 // mid-import is retried on the next start without duplicating rows. Imported
 // files are renamed with a ".migrated" suffix and kept as a backup; renaming
 // them back and setting telegram-storage-backend: json restores the old mode.
-func (b *TelegramBot) importLegacyJSONIntoStore(historyFile string, historyCap int) {
-	if b == nil || b.store == nil {
-		return
+func (b *TelegramBot) importLegacyJSONIntoStore(historyFile string, historyCap int) error {
+	if err := b.importQuota(); err != nil {
+		return err
 	}
-	b.importLegacyFile("cache", b.cacheFile, func(tx *sql.Tx, path string) error {
+	if err := b.importLegacyFile("state", b.stateFile, func(tx *sql.Tx, path string) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if _, err := decodeRuntimeState(data); err != nil {
+			return err
+		}
+		return saveRuntimeStateTx(tx, data)
+	}); err != nil {
+		return err
+	}
+	if err := b.importLegacyFile("cache", b.cacheFile, func(tx *sql.Tx, path string) error {
 		audio, docs, videos, _, ok := b.readLegacyCacheFile(path)
 		if !ok {
 			return fmt.Errorf("unreadable cache file")
 		}
 		return applyCacheChangesTx(tx, fullCacheChanges(audio, docs, videos))
-	})
-	b.importLegacyFile("state", b.stateFile, func(tx *sql.Tx, path string) error {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if len(strings.TrimSpace(string(data))) == 0 {
-			return nil
-		}
-		var state telegramPersistedState
-		if err := json.Unmarshal(data, &state); err != nil {
-			return err
-		}
-		return saveRuntimeStateTx(tx, data)
-	})
-	b.importLegacyFile("history", historyFile, func(tx *sql.Tx, path string) error {
+	}); err != nil {
+		b.logLegacyImport("telegram sqlite: cache import failed: %v", err)
+	}
+	if err := b.importLegacyFile("history", historyFile, func(tx *sql.Tx, path string) error {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -62,59 +62,61 @@ func (b *TelegramBot) importLegacyJSONIntoStore(historyFile string, historyCap i
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		b.logLegacyImport("telegram sqlite: history import failed: %v", err)
+	}
+	return nil
 }
 
 // importLegacyFile runs one import unless it already happened. A missing
 // file is recorded as imported so a later stray copy is never merged over
 // live data.
-func (b *TelegramBot) importLegacyFile(name string, path string, load func(tx *sql.Tx, path string) error) {
+func (b *TelegramBot) importLegacyFile(name string, path string, load func(tx *sql.Tx, path string) error) error {
 	metaKey := "legacy_import:" + name
 	if _, done, err := b.store.getMeta(metaKey); err != nil || done {
-		if err != nil {
-			b.logLegacyImport("telegram sqlite: checking %s import failed: %v", name, err)
-		}
-		return
+		return err
 	}
 	path = strings.TrimSpace(path)
 	exists := false
 	if path != "" {
 		path = filepath.Clean(path)
-		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		info, err := os.Lstat(path)
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("%s is not a regular file", path)
+			}
 			exists = true
+		} else if !os.IsNotExist(err) {
+			return err
 		}
 	}
 
 	tx, err := b.store.db.Begin()
 	if err != nil {
-		b.logLegacyImport("telegram sqlite: %s import failed: %v", name, err)
-		return
+		return err
 	}
+	defer tx.Rollback()
 	marker := "absent"
 	if exists {
 		if err := load(tx, path); err != nil {
-			_ = tx.Rollback()
-			b.logLegacyImport("telegram sqlite: %s import from %s failed, keeping the JSON file: %v", name, path, err)
-			return
+			return fmt.Errorf("keeping %s: %w", path, err)
 		}
 		marker = path
 	}
 	if err := setMetaTx(tx, metaKey, marker); err != nil {
-		_ = tx.Rollback()
-		b.logLegacyImport("telegram sqlite: %s import failed: %v", name, err)
-		return
+		return err
 	}
 	if err := tx.Commit(); err != nil {
-		b.logLegacyImport("telegram sqlite: %s import failed: %v", name, err)
-		return
+		return err
 	}
 	if !exists {
-		return
+		return nil
 	}
 	fmt.Printf("telegram sqlite: imported %s from %s\n", name, path)
 	if err := os.Rename(path, path+legacyMigratedSuffix); err != nil {
 		b.logLegacyImport("telegram sqlite: imported %s but could not rename %s: %v", name, path, err)
 	}
+	return nil
 }
 
 func (b *TelegramBot) logLegacyImport(format string, args ...any) {
@@ -124,8 +126,7 @@ func (b *TelegramBot) logLegacyImport(format string, args ...any) {
 }
 
 // openStore opens the SQLite backend when configured and imports legacy JSON
-// files into it. If the database cannot be opened the bot keeps running on
-// the JSON files rather than refusing to start.
+// files into it.
 func (b *TelegramBot) openStore(historyFile string) {
 	if b == nil || telegramStorageBackend() != storageBackendSQLite {
 		return
@@ -133,7 +134,7 @@ func (b *TelegramBot) openStore(historyFile string) {
 	dbFile := resolveTelegramDBFile(b.cacheFile)
 	store, err := openTelegramStore(dbFile)
 	if err != nil {
-		b.logLegacyImport("telegram sqlite: opening %s failed, falling back to JSON files: %v", dbFile, err)
+		b.logLegacyImport("telegram sqlite: opening %s failed: %v", dbFile, err)
 		return
 	}
 	b.store = store
@@ -145,7 +146,11 @@ func (b *TelegramBot) openStore(historyFile string) {
 	if historyCap > maxHistoryPerChatLimit {
 		historyCap = maxHistoryPerChatLimit
 	}
-	b.importLegacyJSONIntoStore(historyFile, historyCap)
+	if err := b.importLegacyJSONIntoStore(historyFile, historyCap); err != nil {
+		b.logLegacyImport("telegram sqlite: runtime state import failed: %v", err)
+		b.closeStore()
+		b.store = nil
+	}
 }
 
 func (b *TelegramBot) closeStore() {

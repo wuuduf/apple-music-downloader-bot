@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -122,29 +123,79 @@ func TestUpdateDispatcherCapsConcurrency(t *testing.T) {
 	}
 }
 
-func TestUpdateDispatcherDropsWhenChatBacklogFull(t *testing.T) {
+func TestUpdateDispatcherDefersFullChatWithoutBlockingBatchPeers(t *testing.T) {
 	release := make(chan struct{})
-	var handled atomic.Int32
-	d := newUpdateDispatcher(context.Background(), 1, func(Update) {
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	otherHandled := make(chan struct{})
+	var seen []int
+	dispatcher := newUpdateDispatcher(context.Background(), 2, func(update Update) {
+		if update.Message.Chat.ID == 2 {
+			close(otherHandled)
+			return
+		}
 		<-release
-		handled.Add(1)
+		seen = append(seen, update.UpdateID)
 	})
-	d.perChat = 2
-	if !d.Submit(chatUpdateForTest(1, 1)) || !d.Submit(chatUpdateForTest(2, 1)) {
-		t.Fatalf("updates within the chat backlog should be accepted")
+	dispatcher.perChat = 2
+	dispatcher.metrics = &runtimeMetrics{}
+	submitted := make(chan bool, 1)
+	go func() {
+		submitted <- dispatcher.SubmitBatch([]Update{
+			chatUpdateForTest(1, 1), chatUpdateForTest(2, 1), chatUpdateForTest(3, 1),
+			chatUpdateForTest(4, 2), chatUpdateForTest(5, 1), chatUpdateForTest(6, 1),
+		})
+	}()
+	select {
+	case <-otherHandled:
+	case <-time.After(time.Second):
+		t.Fatal("a full chat blocked another chat in the same batch")
 	}
-	if d.Submit(chatUpdateForTest(3, 1)) {
-		t.Fatalf("update beyond the chat backlog should be dropped")
+	select {
+	case <-submitted:
+		t.Fatal("submission returned before the backlog drained")
+	default:
 	}
-	if !d.Submit(chatUpdateForTest(4, 2)) {
-		t.Fatalf("another chat should still be accepted")
+	unblock()
+	select {
+	case accepted := <-submitted:
+		if !accepted {
+			t.Fatal("batch rejected")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("submission did not resume")
 	}
-	close(release)
-	if !d.Close(2 * time.Second) {
-		t.Fatalf("dispatcher did not drain")
+	if !dispatcher.Close(time.Second) || !slices.Equal(seen, []int{1, 2, 3, 5, 6}) {
+		t.Fatalf("unexpected delivery order: %v", seen)
 	}
-	if got := handled.Load(); got != 3 {
-		t.Fatalf("handled %d updates, want 3", got)
+	if metrics := dispatcher.metrics.snapshot(); metrics.UpdateBatchesBlocked != 1 || metrics.UpdatesCompleted != 6 {
+		t.Fatalf("incorrect batch metrics: %+v", metrics)
+	}
+}
+
+func TestPolledUpdatesDeduplicateAndConfirmAcceptedBatch(t *testing.T) {
+	var seen []int
+	dispatcher := newUpdateDispatcher(context.Background(), 1, func(update Update) {
+		seen = append(seen, update.UpdateID)
+	})
+	dispatcher.metrics = &runtimeMetrics{}
+	offset, ok := dispatcher.submitPolled([]Update{{UpdateID: 0}, {UpdateID: 3}, {UpdateID: 3}}, 0)
+	if !ok || offset != 4 {
+		t.Fatalf("first batch: offset=%d accepted=%t", offset, ok)
+	}
+	offset, ok = dispatcher.submitPolled([]Update{{UpdateID: 3}, {UpdateID: 5}}, offset)
+	if !ok || offset != 6 || !dispatcher.Close(time.Second) {
+		t.Fatalf("second batch: offset=%d accepted=%t", offset, ok)
+	}
+	if !slices.Equal(seen, []int{0, 3, 5}) {
+		t.Fatalf("unexpected deliveries: %v", seen)
+	}
+	if next, accepted := dispatcher.submitPolled([]Update{{UpdateID: 7}}, offset); accepted || next != offset {
+		t.Fatal("confirmed an update after close")
+	}
+	metrics := dispatcher.metrics.snapshot()
+	if metrics.UpdatesReceived != 6 || metrics.UpdatesDuplicate != 2 || metrics.UpdatesCompleted != 3 || metrics.UpdatesSkipped != 1 {
+		t.Fatalf("incorrect polling metrics: %+v", metrics)
 	}
 }
 
@@ -173,6 +224,40 @@ func TestUpdateDispatcherBlocksSubmitWhenBacklogFull(t *testing.T) {
 	}
 	if !d.Close(2 * time.Second) {
 		t.Fatalf("dispatcher did not drain")
+	}
+}
+
+func TestUpdateDispatcherCancelWakesBlockedSubmit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	dispatcher := newUpdateDispatcher(ctx, 1, func(Update) {
+		close(started)
+		<-release
+	})
+	defer func() {
+		close(release)
+		dispatcher.Close(time.Second)
+	}()
+	dispatcher.maxTotal = 1
+	dispatcher.Submit(chatUpdateForTest(1, 1))
+	<-started
+	submitted := make(chan bool, 1)
+	go func() { submitted <- dispatcher.Submit(chatUpdateForTest(2, 2)) }()
+	select {
+	case <-submitted:
+		t.Fatal("submitted to a full dispatcher")
+	case <-time.After(30 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case accepted := <-submitted:
+		if accepted {
+			t.Fatal("accepted an update after cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not interrupt Submit while the handler was still busy")
 	}
 }
 

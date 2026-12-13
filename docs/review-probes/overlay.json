@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "internal/app/diagnostic_review_test.go": "docs/review-probes/outcome_test.go.txt"
+  }
+}

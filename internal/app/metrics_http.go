@@ -146,6 +146,11 @@ func formatPrometheusMetrics(snapshot telegramMetricsHTTPSnapshot) string {
 	writePrometheusMetric(&builder, "amdl_telegram_cleanup_deleted_files_total", nil, snapshot.Metrics.CleanupDeletedFiles)
 	writePrometheusMetric(&builder, "amdl_telegram_cleanup_deleted_bytes_total", nil, snapshot.Metrics.CleanupDeletedBytes)
 	writePrometheusMetric(&builder, "amdl_telegram_queue_full_drop_total", nil, snapshot.Metrics.QueueFullDrops)
+	writePrometheusMetric(&builder, "amdl_telegram_updates_received_total", nil, snapshot.Metrics.UpdatesReceived)
+	writePrometheusMetric(&builder, "amdl_telegram_updates_duplicate_total", nil, snapshot.Metrics.UpdatesDuplicate)
+	writePrometheusMetric(&builder, "amdl_telegram_updates_completed_total", nil, snapshot.Metrics.UpdatesCompleted)
+	writePrometheusMetric(&builder, "amdl_telegram_updates_skipped_total", nil, snapshot.Metrics.UpdatesSkipped)
+	writePrometheusMetric(&builder, "amdl_telegram_update_batches_blocked_total", nil, snapshot.Metrics.UpdateBatchesBlocked)
 
 	for _, taskType := range orderedTaskTypes(snapshot.Metrics.TaskTypes, snapshot.TaskCurrent) {
 		current := snapshot.TaskCurrent[taskType]

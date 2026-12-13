@@ -27,64 +27,13 @@ func (b *TelegramBot) queuedRequestCount() int {
 	return count
 }
 
-func (b *TelegramBot) registerRunningRequestCancel(requestID string, cancel context.CancelFunc) {
-	if b == nil || strings.TrimSpace(requestID) == "" || cancel == nil {
-		return
-	}
-	b.requestCancelMu.Lock()
-	defer b.requestCancelMu.Unlock()
-	if b.runningRequestCtx == nil {
-		b.runningRequestCtx = make(map[string]context.CancelFunc)
-	}
-	b.runningRequestCtx[requestID] = cancel
-}
-
-func (b *TelegramBot) clearRunningRequestCancel(requestID string) {
-	if b == nil || strings.TrimSpace(requestID) == "" {
-		return
-	}
-	b.requestCancelMu.Lock()
-	if b.runningRequestCtx != nil {
-		delete(b.runningRequestCtx, requestID)
-	}
-	b.requestCancelMu.Unlock()
-}
-
-func (b *TelegramBot) markRequestCanceled(requestID string) {
-	if b == nil || strings.TrimSpace(requestID) == "" {
-		return
-	}
-	b.requestCancelMu.Lock()
-	defer b.requestCancelMu.Unlock()
-	if b.canceledRequestIDs == nil {
-		b.canceledRequestIDs = make(map[string]struct{})
-	}
-	b.canceledRequestIDs[requestID] = struct{}{}
-}
-
 func (b *TelegramBot) isRequestCanceled(requestID string) bool {
 	if b == nil || strings.TrimSpace(requestID) == "" {
 		return false
 	}
-	b.requestCancelMu.Lock()
-	defer b.requestCancelMu.Unlock()
+	b.requestStateMu.Lock()
+	defer b.requestStateMu.Unlock()
 	_, ok := b.canceledRequestIDs[requestID]
-	return ok
-}
-
-func (b *TelegramBot) consumeCanceledRequest(requestID string) bool {
-	if b == nil || strings.TrimSpace(requestID) == "" {
-		return false
-	}
-	b.requestCancelMu.Lock()
-	defer b.requestCancelMu.Unlock()
-	if b.canceledRequestIDs == nil {
-		return false
-	}
-	_, ok := b.canceledRequestIDs[requestID]
-	if ok {
-		delete(b.canceledRequestIDs, requestID)
-	}
 	return ok
 }
 
@@ -93,7 +42,6 @@ func (b *TelegramBot) chatTrackedRequests(chatID int64) []telegramPersistedReque
 		return nil
 	}
 	b.requestStateMu.Lock()
-	defer b.requestStateMu.Unlock()
 	requests := make([]telegramPersistedRequest, 0, len(b.activeRequests))
 	for _, request := range b.activeRequests {
 		if request.ChatID != chatID {
@@ -101,6 +49,12 @@ func (b *TelegramBot) chatTrackedRequests(chatID int64) []telegramPersistedReque
 		}
 		requests = append(requests, request)
 	}
+	b.requestStateMu.Unlock()
+	sortTrackedRequests(requests)
+	return requests
+}
+
+func sortTrackedRequests(requests []telegramPersistedRequest) {
 	sort.Slice(requests, func(i, j int) bool {
 		leftRunning := strings.TrimSpace(requests[i].State) == "running"
 		rightRunning := strings.TrimSpace(requests[j].State) == "running"
@@ -112,7 +66,6 @@ func (b *TelegramBot) chatTrackedRequests(chatID int64) []telegramPersistedReque
 		}
 		return requests[i].RequestID < requests[j].RequestID
 	})
-	return requests
 }
 
 func telegramTaskLabel(taskType string) string {
@@ -234,22 +187,11 @@ func (b *TelegramBot) formatStatusText(chatID int64) string {
 	return strings.Join(lines, "\n")
 }
 
-func historyResultLabel(entry downloadHistoryEntry) string {
-	result := strings.TrimSpace(entry.Result)
-	if result == "" {
-		if entry.Success {
-			return "success"
-		}
-		return "failed"
-	}
-	return result
-}
-
 func (b *TelegramBot) formatHistoryText(chatID int64, args []string) string {
 	if b == nil || b.history == nil || !b.history.enabled {
 		return "Download history is disabled."
 	}
-	entries := b.history.Entries(chatID)
+	entries := b.chatHistory(chatID)
 	if len(entries) == 0 {
 		return "No download history for this chat yet."
 	}
@@ -262,14 +204,21 @@ func (b *TelegramBot) formatHistoryText(chatID int64, args []string) string {
 	if limit > len(entries) {
 		limit = len(entries)
 	}
-	total, success, failed := b.history.Stats(chatID)
-	lines := []string{fmt.Sprintf("Recent downloads (total=%d success=%d failed=%d):", total, success, failed)}
+	counts := make(map[string]int)
+	for _, entry := range entries {
+		counts[entry.status]++
+	}
+	lines := []string{fmt.Sprintf("Recent downloads (total=%d success=%d failed=%d partial=%d cancelled=%d needs_confirmation=%d):",
+		len(entries), counts["succeeded"], counts["failed"], counts["partial"], counts["cancelled"], counts["needs_confirmation"])}
 	for i := 0; i < limit; i++ {
 		e := entries[i]
-		mark := "✓"
-		if !e.Success {
+		mark := "·"
+		if e.Success {
+			mark = "✓"
+		} else if e.status == "failed" {
 			mark = "✗"
 		}
+		mark += " [" + e.origin + "]"
 		target := strings.TrimSpace(e.MediaType)
 		if id := strings.TrimSpace(e.MediaID); id != "" {
 			if target != "" {
@@ -282,10 +231,14 @@ func (b *TelegramBot) formatHistoryText(chatID int64, args []string) string {
 			target = "(task)"
 		}
 		age := formatTelegramRequestAge(e.At)
+		result := e.status
+		if e.Success {
+			result = "success"
+		}
 		if e.DurationMS > 0 {
-			lines = append(lines, fmt.Sprintf("%d. %s %s · %s · %s ago · took %s", i+1, mark, target, historyResultLabel(e), age, (time.Duration(e.DurationMS)*time.Millisecond).Round(time.Millisecond)))
+			lines = append(lines, fmt.Sprintf("%d. %s %s · %s · %s ago · took %s", i+1, mark, target, result, age, (time.Duration(e.DurationMS)*time.Millisecond).Round(time.Millisecond)))
 		} else {
-			lines = append(lines, fmt.Sprintf("%d. %s %s · %s · %s ago", i+1, mark, target, historyResultLabel(e), age))
+			lines = append(lines, fmt.Sprintf("%d. %s %s · %s · %s ago", i+1, mark, target, result, age))
 		}
 	}
 	if len(entries) > limit {
@@ -312,20 +265,24 @@ func (b *TelegramBot) cancelChatRequest(chatID int64, requestID string) (string,
 	if state == "" {
 		state = "queued"
 	}
+	var cancel context.CancelFunc
 	if state == "running" {
-		b.requestStateMu.Unlock()
-		b.requestCancelMu.Lock()
-		cancel := b.runningRequestCtx[requestID]
-		b.requestCancelMu.Unlock()
-		if cancel != nil {
-			cancel()
+		cancel = b.runningRequestCtx[requestID]
+		if cancel == nil {
+			b.requestStateMu.Unlock()
+			return "", false
 		}
-		return state, true
+	} else {
+		if b.canceledRequestIDs == nil {
+			b.canceledRequestIDs = make(map[string]struct{})
+		}
+		b.canceledRequestIDs[requestID] = struct{}{}
 	}
 	delete(b.activeRequests, requestID)
 	b.requestStateMu.Unlock()
-	b.markRequestCanceled(requestID)
-	if b.queueCond != nil {
+	if cancel != nil {
+		cancel()
+	} else if b.queueCond != nil {
 		b.queueMu.Lock()
 		b.queueCond.Broadcast()
 		b.queueMu.Unlock()

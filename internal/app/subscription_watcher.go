@@ -371,6 +371,11 @@ func (b *TelegramBot) checkSubscriptionsOnce() {
 		}
 		b.checkArtistSubscription(item)
 	}
+	if b.miniApp != nil && !b.isShuttingDown() {
+		if err := b.miniApp.checkReleases(b.shutdownContext()); err != nil && !b.isShuttingDown() {
+			logErrorf("mini subscription check: %v", err)
+		}
+	}
 }
 
 func (b *TelegramBot) checkArtistSubscription(item telegramSubscription) {

@@ -3,7 +3,7 @@
 Thanks for considering a contribution.
 
 ## Before You Start
-- Use Go `1.26.0+`. The recommended toolchain is `go1.26.11`, as specified in `go.mod`.
+- Use Go `1.26.0+`. The recommended toolchain is `go1.26.12`, as specified in `go.mod`.
 - Make sure `wrapper` and media dependencies are set up if you test downloading flows.
 - Never commit real secrets (`media-user-token`, `telegram-bot-token`, cookies, private API URLs).
 

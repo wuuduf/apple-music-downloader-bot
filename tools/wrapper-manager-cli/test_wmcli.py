@@ -287,6 +287,31 @@ def t_argparse_smoke():
 # ---------------------------------------------------------------------------
 
 
+def t_local_manager_detection():
+    local = ["localhost:8080", "LOCALHOST:8080", "127.0.0.1:8080", "127.1.2.3:9",
+             "[::1]:8080", "::1", "dns:///localhost:8080", "unix:/run/wm.sock",
+             "unix-abstract:wm"]
+    remote = ["wrapper-manager:8080", "192.168.1.20:8080", "10.0.0.5:8080",
+              "[2001:db8::1]:8080", "dns:///manager.example.com:8080",
+              "example.com"]
+    for addr in local:
+        assert wmcli._is_local_manager(addr), f"{addr} should be local"
+    for addr in remote:
+        assert not wmcli._is_local_manager(addr), f"{addr} should not be local"
+
+
+def t_plaintext_warning():
+    import contextlib
+    import io
+
+    for addr, want in (("localhost:8080", False), ("wrapper-manager:8080", True)):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            wmcli._warn_if_plaintext_login(addr)
+        got = "unencrypted" in buf.getvalue()
+        assert got == want, f"{addr}: warning shown={got}, want {want}"
+
+
 async def _run_async():
     cases = [
         ("success_no_2fa", t_success_no_2fa),
@@ -309,7 +334,9 @@ async def _run_async():
 
 def main() -> int:
     failures = 0
-    for name, fn in [("tsv_parser", t_tsv_parser), ("argparse_smoke", t_argparse_smoke)]:
+    for name, fn in [("tsv_parser", t_tsv_parser), ("argparse_smoke", t_argparse_smoke),
+                     ("local_manager_detection", t_local_manager_detection),
+                     ("plaintext_warning", t_plaintext_warning)]:
         try:
             fn()
             print(f"PASS  sync   {name}")

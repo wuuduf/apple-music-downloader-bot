@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import ipaddress
 import os
 import sys
 from typing import Awaitable, Callable, Iterable, List, Optional, Tuple
@@ -226,6 +227,52 @@ async def _open_channel(addr: str) -> grpc.aio.Channel:
     return grpc.aio.insecure_channel(addr)
 
 
+def _manager_host(addr: str) -> str:
+    """Return the host part of a gRPC target such as ``localhost:8080``,
+    ``[::1]:8080``, ``dns:///manager:8080`` or ``unix:/run/wm.sock``.
+    A unix socket target returns an empty string."""
+    target = addr.strip()
+    if target.startswith(("unix:", "unix-abstract:")):
+        return ""
+    if "://" in target:
+        target = target.split("://", 1)[1]
+        target = target.rsplit("/", 1)[-1]
+    elif target.startswith("dns:"):
+        target = target[len("dns:"):]
+    if target.startswith("["):
+        return target[1:].split("]", 1)[0]
+    if target.count(":") > 1:
+        # A bare IPv6 address with no port.
+        return target
+    return target.split(":", 1)[0]
+
+
+def _is_local_manager(addr: str) -> bool:
+    """True when the manager address stays on this machine: a unix socket,
+    ``localhost`` or a loopback IP."""
+    host = _manager_host(addr).lower()
+    if host in ("", "localhost") or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _warn_if_plaintext_login(addr: str) -> None:
+    """wrapper-manager has no TLS, so Login sends the Apple ID password in
+    clear text. Say so when that traffic leaves this machine."""
+    if _is_local_manager(addr):
+        return
+    print(
+        f"[warn] {addr} is not on this machine. wrapper-manager has no TLS, so\n"
+        "       Apple ID passwords and 2FA codes travel unencrypted to it. Only\n"
+        "       continue over a network you trust, such as the same Docker\n"
+        "       network, a VPN or an SSH tunnel.",
+        file=sys.stderr,
+    )
+
+
 async def _print_status(stub: pb_grpc.WrapperManagerServiceStub) -> pb.StatusData:
     resp: pb.StatusReply = await stub.Status(empty_pb2.Empty())
     if resp.header.code != 0:
@@ -254,6 +301,7 @@ async def cmd_login(args: argparse.Namespace) -> int:
         print("[error] no accounts to log in", file=sys.stderr)
         return 2
 
+    _warn_if_plaintext_login(args.manager)
     channel = await _open_channel(args.manager)
     try:
         stub = pb_grpc.WrapperManagerServiceStub(channel)

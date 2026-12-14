@@ -258,8 +258,17 @@ func TestWorkspaceFolderHelpers(t *testing.T) {
 	if got := cleanFolderNameStage(" A.B. "); got != "A.B." {
 		t.Fatalf("a name not ending in a dot keeps its dots, got %q", got)
 	}
-	if got := cleanFolderNameStage("A.B. C."); got != "AB C" {
-		t.Fatalf("a name ending in a dot loses all dots, got %q", got)
+	for in, want := range map[string]string{
+		"A.B. C.":           "A.B. C",
+		"R.E.M.":            "R.E.M",
+		"Vol. 2 . . .":      "Vol. 2",
+		"Mr. Big":           "Mr. Big",
+		"...":               "",
+		"/downloads/R.E.M.": "/downloads/R.E.M",
+	} {
+		if got := cleanFolderNameStage(in); got != want {
+			t.Fatalf("cleanFolderNameStage(%q) = %q, want %q (only trailing dots go)", in, got, want)
+		}
 	}
 	cfg := &structs.ConfigSet{AppleMasterChoice: "[M]", ExplicitChoice: "[E]", CleanChoice: "[C]"}
 	if got := buildFolderTagStage(cfg, true, "explicit"); got != "[M] [E]" {

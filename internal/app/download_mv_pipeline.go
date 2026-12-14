@@ -75,10 +75,7 @@ func resolveMusicVideoMediaStage(session *DownloadSession, adamID string, saveDi
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasSuffix(saveDir, ".") {
-		saveDir = strings.ReplaceAll(saveDir, ".", "")
-	}
-	saveDir = strings.TrimSpace(saveDir)
+	saveDir = strings.TrimSpace(trimTrailingDots(saveDir))
 	mvSaveName := fmt.Sprintf("%s (%s)", mvData.Attributes.Name, normalizedMediaID)
 	if track != nil {
 		mvSaveName = fmt.Sprintf("%02d. %s", track.TaskNum, mvData.Attributes.Name)

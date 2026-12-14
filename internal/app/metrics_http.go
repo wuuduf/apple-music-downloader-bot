@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -57,6 +58,18 @@ func (b *TelegramBot) collectMetricsHTTPSnapshot() telegramMetricsHTTPSnapshot {
 	return snapshot
 }
 
+var metricsTokenInQueryWarning sync.Once
+
+// warnMetricsTokenInQuery logs, once per process, that a client sent the
+// metrics token as ?token=. A token in the URL ends up in proxy and access
+// logs and in shell history, so the Authorization header is preferred. The
+// query form keeps working so existing scrapers don't break.
+func warnMetricsTokenInQuery() {
+	metricsTokenInQueryWarning.Do(func() {
+		fmt.Println("Warning: a metrics client sent the auth token as ?token= in the URL, where proxy and access logs can record it. Send \"Authorization: Bearer <token>\" instead; ?token= support may be removed later.")
+	})
+}
+
 // withMetricsAuth wraps a handler with a constant-time bearer-token check when
 // a token is configured. When no token is set the handler is returned as-is.
 func withMetricsAuth(token string, next http.HandlerFunc) http.HandlerFunc {
@@ -67,13 +80,18 @@ func withMetricsAuth(token string, next http.HandlerFunc) http.HandlerFunc {
 	expected := "Bearer " + token
 	return func(w http.ResponseWriter, r *http.Request) {
 		provided := strings.TrimSpace(r.Header.Get("Authorization"))
+		fromQuery := false
 		if provided == "" {
 			provided = "Bearer " + strings.TrimSpace(r.URL.Query().Get("token"))
+			fromQuery = true
 		}
 		if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
+		}
+		if fromQuery {
+			warnMetricsTokenInQuery()
 		}
 		next(w, r)
 	}

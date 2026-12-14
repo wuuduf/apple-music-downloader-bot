@@ -44,7 +44,8 @@ services:
 
   # ========== Telegram Bot API 本地服务 ==========
   telegram-bot-api-2:
-    image: aiogram/telegram-bot-api:latest
+    # 固定版本；升级时改这里的标签（https://hub.docker.com/r/aiogram/telegram-bot-api/tags）
+    image: aiogram/telegram-bot-api:10.5
     container_name: telegram-bot-api-2
     restart: unless-stopped
     environment:

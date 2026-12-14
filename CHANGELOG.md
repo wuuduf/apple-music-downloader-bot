@@ -17,6 +17,8 @@ All notable changes to this project will be documented in this file.
 - Optional bearer-token auth for the metrics/health HTTP endpoints via `telegram-metrics-auth-token`, with a startup warning when a non-loopback bind has no token.
 
 ### Security & stability
+- The bot's Docker image runs as a regular `app` user (UID/GID from the `APP_UID` / `APP_GID` build args, default 1000) instead of root, and the build checks the Bento4 SDK download against a pinned SHA-256. Setups upgraded from the root image need a one-time `chown` of their `downloads` and `bot-runtime` folders (see the README).
+- The Compose files pin `aiogram/telegram-bot-api` to `10.5` instead of `latest`, so a new upstream release can't change a running setup unexpectedly.
 - The Docker workflow logs in to ghcr.io with the built-in `GITHUB_TOKEN` instead of the `GHCR_TOKEN` personal access token, which had expired and blocked every image push. The `GHCR_TOKEN` secret is no longer used.
 - **Fix:** the download quota cleanup no longer treats an inherited `TMPDIR` as a bot-owned directory. On macOS (where `TMPDIR` is always the per-user temp folder) or with an explicitly exported `TMPDIR`, the cleanup could delete other programs' temporary files once the quota was exceeded. Only `AMDL_TMPDIR` and the bot's own `<download folder>/.tmp` are cleaned now; temporary files still go to an inherited `TMPDIR`.
 - Fixed a data race when stopping the resource guard.
@@ -87,6 +89,7 @@ All notable changes to this project will be documented in this file.
 - New tests for safe access, external command runner, zip creation, AstrBot artifact cleanup, and Telegram cleanup tracker behavior.
 
 ### Changed
+- `README.md` is now in English, with `README-CN.md` kept in Chinese; each links to the other.
 - **Log format change:** bot-runtime logging goes through a `log/slog` logger. Console lines are now `<time> <LEVEL> <message>`; the level defaults to `info` and can be set with `AMDL_LOG_LEVEL` (`debug`/`info`/`warn`/`error`). `ERROR` records are also appended to the runtime error log file, whose line format is unchanged. The bot token, Apple Music tokens and the Last.fm `api_key` are redacted centrally in the log handler and in the error log file. The interactive CLI output and per-track download progress still print as before.
 - Bot API calls share one helper (`callTelegramJSON`) that returns a structured error (HTTP status, `error_code`, description, `retry_after`); rate-limit and retry decisions read those fields and parse error text only for errors without structure. Error messages are unchanged. `answerCallbackQuery`, `answerInlineQuery` and `deleteWebhook` now stop with the bot's shutdown context.
 - Album/playlist/station/song workspace setup shares its folder-naming and cover helpers; resulting paths are unchanged.

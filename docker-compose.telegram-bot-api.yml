@@ -1,6 +1,7 @@
 services:
   telegram-bot-api:
-    image: aiogram/telegram-bot-api:latest
+    # Pinned; change the tag to upgrade (https://hub.docker.com/r/aiogram/telegram-bot-api/tags)
+    image: aiogram/telegram-bot-api:10.5
     container_name: telegram-bot-api
     restart: unless-stopped
     ports:

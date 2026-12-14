@@ -1,5 +1,7 @@
 # Apple Music Telegram Bot (Go)
 
+[English](README.md) · 简体中文
+
 面向 Telegram 场景的 Apple Music 下载机器人，支持歌曲、专辑、播放列表、电台、MV、艺人和策展人页面，并提供任务队列、缓存复用、运行时恢复、用户权限与订阅监控。
 
 示例 Bot：[@jellyamdl_bot](https://t.me/jellyamdl_bot)
@@ -295,6 +297,8 @@ docker compose logs -f bot-2
 
 仅重建普通 Bot 可执行 `docker compose up -d --build --no-deps bot-2`。单独部署多账号组件时，参见 [wrapper-shim](wrapper-shim/README.md) 和 [wrapper-manager 管理 CLI](tools/wrapper-manager-cli/README.md)。
 
+`telegram-bot-api-2` 固定使用 `aiogram/telegram-bot-api` 的指定版本，避免上游新版本意外改变现有部署。升级时修改 `docker-compose.yml` 中的标签，再执行 `docker compose pull telegram-bot-api-2 && docker compose up -d telegram-bot-api-2`。
+
 ## Docker 单容器模式（可选）
 
 下面只启动 Bot；Wrapper 和 Telegram API 必须已经可从容器访问：
@@ -343,9 +347,8 @@ applemusic-telegram-bot/
 go test ./...
 go build .
 
-# wrapper-shim（与 Dockerfile 一样，首次先补齐模块校验文件）
+# wrapper-shim（go.sum 已提交）
 cd wrapper-shim
-go mod tidy
 go test ./...
 go build ./cmd/wrapper-shim
 

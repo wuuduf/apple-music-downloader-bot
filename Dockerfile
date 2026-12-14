@@ -15,11 +15,19 @@ RUN --mount=type=cache,target=/go/pkg/mod/ \
 FROM --platform=$BUILDPLATFORM alpine:3.20 AS bento4
 ARG TARGETARCH
 ARG BENTO4_VERSION=1-6-0-641
+# SHA-256 of Bento4-SDK-${BENTO4_VERSION}.x86_64-unknown-linux.zip. Change it
+# together with BENTO4_VERSION; the build stops if the download differs.
+ARG BENTO4_SHA256=d48dc6b164941212e5614237b4d9aeff81d4d111ee8b1508892764078a0870e8
 RUN set -eux; \
     mkdir -p /out; \
     if [ "${TARGETARCH}" = "amd64" ]; then \
       apk add --no-cache curl unzip; \
       curl -fsSL "https://www.bok.net/Bento4/binaries/Bento4-SDK-${BENTO4_VERSION}.x86_64-unknown-linux.zip" -o /tmp/bento4.zip; \
+      actual="$(sha256sum /tmp/bento4.zip | cut -d' ' -f1)"; \
+      if [ "${actual}" != "${BENTO4_SHA256}" ]; then \
+        echo "Bento4 download checksum mismatch: expected '${BENTO4_SHA256}', got '${actual}'" >&2; \
+        exit 1; \
+      fi; \
       unzip -j /tmp/bento4.zip "*/bin/mp4decrypt" -d /out; \
       chmod +x /out/mp4decrypt; \
       rm -f /tmp/bento4.zip; \
@@ -44,10 +52,20 @@ RUN if [ ! -x /usr/local/bin/mp4decrypt ]; then \
       ln -sf /usr/local/bin/mp4decrypt-fallback /usr/local/bin/mp4decrypt; \
     fi
 
+# ✅ 以普通用户运行（不再使用 root）。UID/GID 默认 1000，可用构建参数改成
+#    宿主机上拥有 ./downloads 和 ./bot-runtime 的用户（`id -u` / `id -g`）。
+ARG APP_UID=1000
+ARG APP_GID=1000
+RUN groupadd --gid "${APP_GID}" app \
+    && useradd --uid "${APP_UID}" --gid "${APP_GID}" --no-create-home --home-dir /app --shell /usr/sbin/nologin app
+
 WORKDIR /app
 COPY config.example.yaml ./config.yaml
 RUN echo 'alac-save-folder: "/downloads/ALAC"' >> config.yaml \
     && echo 'atmos-save-folder: "/downloads/Atmos"' >> config.yaml \
-    && echo 'aac-save-folder: "/downloads/AAC"' >> config.yaml
+    && echo 'aac-save-folder: "/downloads/AAC"' >> config.yaml \
+    && mkdir -p /app/runtime /downloads \
+    && chown "${APP_UID}:${APP_GID}" /app /app/runtime /downloads
 
+USER ${APP_UID}:${APP_GID}
 ENTRYPOINT ["/usr/local/bin/apple-music-dl"]

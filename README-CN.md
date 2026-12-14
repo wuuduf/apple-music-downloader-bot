@@ -248,6 +248,18 @@ test -e .env || cp .env.example .env
 mkdir -p rootfs/data data/telegram-bot-api downloads bot-runtime
 ```
 
+Bot 容器以普通用户运行（默认 UID/GID 1000），不再使用 root。如果宿主机当前用户不是 1000，在 `.env` 里把 `APP_UID`、`APP_GID` 改成 `id -u`、`id -g` 的输出，让容器能读 `config.yaml`、写 `downloads` 和 `bot-runtime`。
+
+**从旧版（root 运行）升级时**，旧容器写入的文件属于 root，需要执行一次：
+
+```sh
+docker compose stop bot-2
+sudo chown -R "$(id -u):$(id -g)" downloads bot-runtime
+docker compose up -d --build bot-2
+```
+
+自定义了下载或运行目录的实例，对实际挂载的目录执行同样的 `chown`。
+
 在 `.env` 填写 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 和 `TELEGRAM_BOT_TOKEN`。已有 `config.yaml` 中的非空 `telegram-bot-token` 优先。首次登录 Wrapper 还需 `APPLE_ID` 和 `APPLE_PASSWORD`，登录成功后可从 `.env` 移除这两项。不要分享 `.env`、初始化日志或完整的 `docker compose config` 输出。
 
 修改 `config.yaml` 中对应字段。已有实例保留原有存储位置。以下示例使用默认容器服务名和挂载路径。
@@ -288,7 +300,8 @@ docker compose logs -f bot-2
 下面只启动 Bot；Wrapper 和 Telegram API 必须已经可从容器访问：
 
 ```bash
-docker build -t applemusic-telegram-bot .
+docker build -t applemusic-telegram-bot \
+  --build-arg APP_UID="$(id -u)" --build-arg APP_GID="$(id -g)" .
 
 docker run --rm -it \
   --network host \

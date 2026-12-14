@@ -63,6 +63,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Bot 以普通用户运行；设为拥有 ./downloads 和 ./bot-runtime 的宿主机用户（id -u / id -g）
+        APP_UID: "${APP_UID:-1000}"
+        APP_GID: "${APP_GID:-1000}"
     container_name: applemusic-telegram-bot-2
     restart: unless-stopped
     depends_on:

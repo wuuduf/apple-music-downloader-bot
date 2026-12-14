@@ -119,6 +119,7 @@ All notable changes to this project will be documented in this file.
 - Added config/env controls for AstrBot artifact retention/quota/janitor interval and Telegram cleanup interval/scan interval/protect window.
 
 ### Fixed
+- Album, artist and music video folder names that end in a dot now lose only the trailing dots instead of every dot (`R.E.M.` becomes `R.E.M`, not `REM`). Affected folders get a new name, so albums already saved under the old name are downloaded again into the new folder.
 - `go vet` protobuf lock-copy warning in `utils/runv3/cdm/cdm.go`.
 - MV segmented downloader now retries transient segment failures and reports incomplete segment errors clearly instead of producing partial outputs.
 - Avoided connection/body handle buildup in paginated Apple API loops by closing response bodies per iteration.

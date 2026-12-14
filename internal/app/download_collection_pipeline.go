@@ -102,13 +102,20 @@ func resolveDownloadRootStage(cfg *structs.ConfigSet, session *DownloadSession, 
 }
 
 // cleanFolderNameStage finishes a templated folder name: a name ending in a
-// dot loses all its dots (such names are invalid on Windows), then
-// surrounding whitespace is trimmed.
+// dot loses its trailing dots and spaces (such names are invalid on
+// Windows) while dots inside the name are kept, then surrounding whitespace
+// is trimmed.
 func cleanFolderNameStage(name string) string {
-	if strings.HasSuffix(name, ".") {
-		name = strings.ReplaceAll(name, ".", "")
+	return strings.TrimSpace(trimTrailingDots(name))
+}
+
+// trimTrailingDots removes the trailing dots, and any spaces mixed in with
+// them, from a name that ends in a dot. Other names are returned unchanged.
+func trimTrailingDots(name string) string {
+	if !strings.HasSuffix(name, ".") {
+		return name
 	}
-	return strings.TrimSpace(name)
+	return strings.TrimRight(name, ". ")
 }
 
 // prepareArtistFolderStage renders the artist folder name from

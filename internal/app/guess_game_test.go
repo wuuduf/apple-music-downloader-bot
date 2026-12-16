@@ -25,6 +25,9 @@ func TestGuessExampleAndDisabledConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if example.TelegramGuessEnabled == nil || !*example.TelegramGuessEnabled ||
+		example.TelegramGuessPrivateWhitelistEnabled == nil || !*example.TelegramGuessPrivateWhitelistEnabled ||
+		example.TelegramGuessGroupWhitelistEnabled == nil || !*example.TelegramGuessGroupWhitelistEnabled ||
+		len(example.TelegramGuessPrivateUserIDs) != 0 || len(example.TelegramGuessGroupChatIDs) != 0 ||
 		strings.Join(example.TelegramGuessStorefronts, ",") != "cn,hk,tw" ||
 		len(example.TelegramGuessPlaylists) != 0 || example.TelegramGuessAudioDir != "" || example.TelegramGuessLocalDir != "" {
 		t.Fatal("example is inconsistent with the default game")
@@ -248,12 +251,14 @@ func TestGuessLocalPoolAndIntroSelection(t *testing.T) {
 
 func newGuessRoundForTest() (*TelegramBot, *guessGame, *guessRound) {
 	bot := &TelegramBot{adminUsers: map[int64]bool{99: true}}
-	ctx, cancel := context.WithCancel(context.Background())
+	bot.guess.access = newGuessAccess(structs.ConfigSet{TelegramGuessGroupChatIDs: []int64{-20}})
+	accessCtx, revoke := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(accessCtx)
 	now := time.Now()
 	round := &guessRound{voiceID: 7, song: guessSong{artist: "歌手", title: "晴天", answer: newGuessAnswer("歌手", "晴天")},
 		start: now, deadline: now.Add(guessTimeLimit), done: make(chan struct{})}
-	game := &guessGame{bot: bot, chatID: -20, owner: 1, lang: "zh", options: guessOptions{rounds: 10},
-		ctx: ctx, cancel: cancel, current: round}
+	game := &guessGame{bot: bot, chatID: -20, accessID: -20, owner: 1, lang: "zh", options: guessOptions{rounds: 10},
+		accessCtx: accessCtx, revoke: revoke, ctx: ctx, cancel: cancel, current: round}
 	bot.guess.games = map[int64]*guessGame{-20: game}
 	return bot, game, round
 }

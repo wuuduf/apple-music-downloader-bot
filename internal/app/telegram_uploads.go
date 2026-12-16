@@ -1491,7 +1491,10 @@ func (b *TelegramBot) sendMessageWithReply(chatID int64, text string, markup any
 }
 
 func (b *TelegramBot) sendMessageWithReplyReturn(chatID int64, text string, markup any, replyToID int) (int, error) {
-	ctx := b.operationContext()
+	return b.sendMessageWithReplyContext(b.operationContext(), chatID, text, markup, replyToID)
+}
+
+func (b *TelegramBot) sendMessageWithReplyContext(ctx context.Context, chatID int64, text string, markup any, replyToID int) (int, error) {
 	if err := b.waitTelegramSend(ctx, chatID); err != nil {
 		return 0, err
 	}

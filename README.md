@@ -156,7 +156,9 @@ go run . --help
 
 ### Guess the song
 
-Send `/guess` in a private or group chat to choose a song pool, clip mode and number of rounds. The default game draws ten songs from Apple Music charts in mainland China, Hong Kong and Taiwan. Each voice message contains a random 15-second clip. Hard mode uses five seconds. Each chat can host one game at a time, subject to the bot's usual access rules.
+**Private and group game allowlists are both on by default, including on upgrades that omit these settings.** Empty lists block play. Bot admins can send `/guess allow private` in their own private chat or `/guess allow group` in the target group. See [Manage game access](#manage-game-access).
+
+Send `/guess` in an approved chat to choose a song pool, clip mode and number of rounds. The default game draws ten songs from Apple Music charts in mainland China, Hong Kong and Taiwan. Each voice message contains a random 15-second clip. Hard mode uses five seconds. Each chat can host one game at a time.
 
 **Reply directly to the current voice message** with `Artist - Title` or `Artist / Title`. The first correct reply within 60 seconds earns one point. You can try again without a penalty. Both parts must match. The bot ignores case, whitespace and common punctuation, and accepts simplified and traditional Chinese. You can omit trailing notes such as `(Live)`, `[2011 Remaster]` and `(feat. Guest)`. Other subtitles still count. In private chats, the bot tells you when you have one part right.
 
@@ -171,6 +173,33 @@ Send `/guess` in a private or group chat to choose a song pool, clip mode and nu
 | Review or replay | Results show the fastest correct reply and any winning streak. Tap **Track list** to browse up to 20 revealed songs. The host or a bot admin can tap **Play again** to reuse the settings. |
 
 Fixed games prepare the next clip when resources are available. New games favor songs outside the chat's last 20 rounds. Clips bypass the download queue and archive and use no download quota. Scores persist in SQLite or legacy JSON storage. Active games, recaps and recent song lists stay in memory and clear on restart. The results panel expires after two minutes of inactivity.
+
+#### Manage game access
+
+The bot checks its global chat and user permissions first. The game then checks the sender's user ID in private chats or the chat ID in groups and supergroups. Members who pass the global checks can play in approved groups without private approval. Both lists apply only to the game. Channels cannot play.
+
+Admins configured in `telegram-admin-user-ids` can manage both lists before they have permission to play. Use `/amwhoami` to find IDs. Replace the sample IDs below and use a private chat when specifying other users or groups.
+
+| Action | Bot admin command |
+| --- | --- |
+| Show both switches and counts | `/guess access` |
+| Approve a private user | `/guess allow private 123456789` |
+| Approve a group | `/guess allow group -1001234567890` |
+| Check a specific entry | `/guess access private 123456789` or `/guess access group -1001234567890` |
+| Revoke access | `/guess remove private 123456789` or `/guess remove group -1001234567890` |
+
+Omit the ID for your own private chat or the current group. Changes apply once saved to SQLite or legacy JSON. Revoking access ends the affected game when its allowlist is on. Old buttons check access again. Global commands such as `/amwladd` and `/amwloff` leave the game lists unchanged.
+
+You can also seed the lists in `config.yaml` and restart. Use positive private user IDs and negative group chat IDs. Explicitly setting either switch to `false` leaves only global bot permissions in effect for that chat type.
+
+```yaml
+telegram-guess-private-whitelist-enabled: true
+telegram-guess-private-user-ids: []
+telegram-guess-group-whitelist-enabled: true
+telegram-guess-group-chat-ids: []
+```
+
+Commands leave the config file intact. Saved grants and revocations take precedence over the config. For example, a group removed by command stays blocked after restart even if listed in the file. Restoring the configured permission by command clears that override.
 
 #### Configure song pools
 
@@ -191,7 +220,7 @@ Use only audio you have permission to clip and share. Charts and playlists use A
 - Set `telegram-guess-local-dir` to a folder of files named `Artist - Title.m4a`, with spaces around the hyphen. This pool skips hidden files, subfolders and symbolic links and makes no Apple Music lookup. Choose **Local songs**, send `/guess local` for ten rounds, or use `/guess local 5` or `/guess local free`.
 - Set `telegram-guess-audio-dir` to a separate folder of files named by Apple Music song ID, such as `123456789.m4a`. Charts and playlists then use only tracks with matching local files. There is no fallback to previews.
 
-Both folders support `.m4a`, `.mp3`, `.flac` and `.wav`. Keep them outside download cleanup paths. In Docker, mount them read-only and configure the in-container paths. All chats allowed to use the bot can select the configured pools.
+Both folders support `.m4a`, `.mp3`, `.flac` and `.wav`. Keep them outside download cleanup paths. In Docker, mount them read-only and configure the in-container paths. All chats approved for the game can select the configured pools.
 
 The bot skips short tracks. If a clip is too quiet or at least half silent, random and hard modes try another position once. Intro mode moves to another song. The bot strips source tags and artwork, encodes mono AAC-LC at 24 kHz and a target of 32 kbps, and sends the M4A via Telegram's [sendVoice](https://core.telegram.org/bots/api#sendvoice). Temporary audio files are removed after encoding. If Telegram returns a rate limit with a retry delay, the bot retries the voice upload once. Check the pool, track duration, FFmpeg and voice permissions if no clips arrive. Set `telegram-guess-enabled: false` to disable the game.
 
@@ -220,6 +249,7 @@ https://music.apple.com/us/curator/100-best-albums/1702073195
 ### Admin and subscription commands
 
 - `/amadmin`: admin panel
+- Use `/guess access` to [manage game access](#manage-game-access)
 - `/amwlon` / `/amwloff`: turn user allow-list mode on or off
 - `/amwladd <user_id>` / `/amwldel <user_id>`: add or remove an allow-listed user
 - `/amban <user_id>` / `/amunban <user_id>`: block or unblock a user
@@ -240,6 +270,7 @@ Permission order:
 3. The block list wins over the normal allow-list
 4. With allow-list mode on, only admins and allow-listed users can use the bot
 5. Inline queries have no chat context, so only the user-level check runs
+6. The song game also checks its private or group allowlist for all players, including admins
 
 ## Key runtime settings
 

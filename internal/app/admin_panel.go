@@ -74,7 +74,7 @@ func (b *TelegramBot) formatAdminPanelText(chatID int64) string {
 		cachePushStatus = "运行中"
 	}
 	if b.getChatLanguage(chatID) == telegramLanguageEn {
-		return fmt.Sprintf("Admin panel\n- Whitelist mode: %s\n- Archive forward: %s\n- Archive chat_id: %s\n- Cache push task: %s\n- Admin users: %d\n- Whitelisted users: %d\n- Blacklisted users: %d\n\nAdmin commands:\n/sub artist <link> Subscribe to artist albums\n/sub list|del|pause|resume <...> Manage subscriptions\n/subtemp [...] List temporary subscription releases\n/subrefresh <id> Trigger one final refresh download\n/subrefreshall Trigger refresh for all due releases\n/amwlon /amwloff Toggle whitelist mode\n/amwladd <user_id> Add whitelisted user\n/amwldel <user_id> Remove whitelisted user\n/amban <user_id> Ban a user\n/amunban <user_id> Unban a user\n/amcachepush Push cached audio to archive chat",
+		return fmt.Sprintf("Admin panel\n- Whitelist mode: %s\n- Archive forward: %s\n- Archive chat_id: %s\n- Cache push task: %s\n- Admin users: %d\n- Whitelisted users: %d\n- Blacklisted users: %d\n\nAdmin commands:\n/sub artist <link> Subscribe to artist albums\n/sub list|del|pause|resume <...> Manage subscriptions\n/subtemp [...] List temporary subscription releases\n/subrefresh <id> Trigger one final refresh download\n/subrefreshall Trigger refresh for all due releases\n/guess access Manage private and group game allowlists\n/amwlon /amwloff Toggle whitelist mode\n/amwladd <user_id> Add whitelisted user\n/amwldel <user_id> Remove whitelisted user\n/amban <user_id> Ban a user\n/amunban <user_id> Unban a user\n/amcachepush Push cached audio to archive chat",
 			map[bool]string{true: "ON", false: "OFF"}[b.isUserWhitelistEnabled()],
 			map[bool]string{true: "ON", false: "OFF"}[b.isForwardEnabled()],
 			forwardChatLabel,
@@ -84,7 +84,7 @@ func (b *TelegramBot) formatAdminPanelText(chatID int64) string {
 			b.userBlacklistCount(),
 		)
 	}
-	return fmt.Sprintf("管理员面板\n- 白名单模式：%s\n- 归档转发：%s\n- 归档群 chat_id：%s\n- 缓存转存任务：%s\n- 管理员数量：%d\n- 白名单人数：%d\n- 黑名单人数：%d\n\n管理命令：\n/sub artist <链接> 订阅艺人新专辑\n/sub list|del|pause|resume <...> 管理订阅\n/subtemp [...] 查看临时订阅发布记录\n/subrefresh <id> 触发单个正式刷新下载\n/subrefreshall 触发全部到期刷新\n/amwlon /amwloff 开/关白名单模式\n/amwladd <user_id> 添加白名单用户\n/amwldel <user_id> 移除白名单用户\n/amban <user_id> 封禁用户\n/amunban <user_id> 解除封禁\n/amcachepush 批量转存缓存到归档群",
+	return fmt.Sprintf("管理员面板\n- 白名单模式：%s\n- 归档转发：%s\n- 归档群 chat_id：%s\n- 缓存转存任务：%s\n- 管理员数量：%d\n- 白名单人数：%d\n- 黑名单人数：%d\n\n管理命令：\n/sub artist <链接> 订阅艺人新专辑\n/sub list|del|pause|resume <...> 管理订阅\n/subtemp [...] 查看临时订阅发布记录\n/subrefresh <id> 触发单个正式刷新下载\n/subrefreshall 触发全部到期刷新\n/guess access 管理猜歌私聊和群聊白名单\n/amwlon /amwloff 开/关白名单模式\n/amwladd <user_id> 添加白名单用户\n/amwldel <user_id> 移除白名单用户\n/amban <user_id> 封禁用户\n/amunban <user_id> 解除封禁\n/amcachepush 批量转存缓存到归档群",
 		whitelistMode,
 		forwardStatus,
 		forwardChatLabel,

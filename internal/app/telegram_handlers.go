@@ -129,13 +129,13 @@ func (b *TelegramBot) handleCallback(cb *CallbackQuery) {
 		_ = b.answerCallbackQuery(cb.ID)
 		return
 	}
-	b.markMessageInteraction(cb.Message.Chat.ID, cb.Message.MessageID)
 	defer b.finishActionCharge(cb.Message.Chat.ID)
 	data := strings.TrimSpace(cb.Data)
 	if strings.HasPrefix(data, "guess:") {
 		b.handleGuessCallback(cb)
 		return
 	}
+	b.markMessageInteraction(cb.Message.Chat.ID, cb.Message.MessageID)
 	if strings.HasPrefix(data, "admin:") {
 		b.handleAdminCallback(cb)
 		_ = b.answerCallbackQuery(cb.ID)

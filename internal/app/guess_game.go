@@ -24,6 +24,7 @@ var errGuessBusy = errors.New("guess workers unavailable")
 type guessManager struct {
 	prefetching atomic.Bool
 	mu          sync.Mutex
+	access      guessAccess
 	wg          sync.WaitGroup
 	closed      bool
 	workers     chan struct{}
@@ -42,14 +43,19 @@ type guessOptions struct {
 }
 
 type guessGame struct {
-	bot     *TelegramBot
-	chatID  int64
-	owner   int64
-	lang    string
-	options guessOptions
-	source  guessSource
-	ctx     context.Context
-	cancel  context.CancelFunc
+	// A normal stop cancels play but still sends the results. Revocation
+	// cancels both play and any pending delivery of answers or results.
+	accessID  int64
+	accessCtx context.Context
+	revoke    context.CancelFunc
+	bot       *TelegramBot
+	chatID    int64
+	owner     int64
+	lang      string
+	options   guessOptions
+	source    guessSource
+	ctx       context.Context
+	cancel    context.CancelFunc
 
 	mu        sync.Mutex
 	current   *guessRound
@@ -92,7 +98,7 @@ func (manager *guessManager) stop() {
 	manager.mu.Lock()
 	manager.closed = true
 	for _, game := range manager.games {
-		game.cancel()
+		game.revoke()
 	}
 	manager.mu.Unlock()
 	manager.wg.Wait()
@@ -106,8 +112,13 @@ func (manager *guessManager) release(game *guessGame) {
 	}
 }
 
-func (bot *TelegramBot) startGuess(chatID, owner int64, options guessOptions, menuID int) string {
+func (bot *TelegramBot) startGuess(chat Chat, owner int64, options guessOptions, menuID int) string {
+	chatID := chat.ID
+	accessID := guessAccessID(chat, owner)
 	lang := bot.getChatLanguage(chatID)
+	if !guessEnabled() || !bot.isAllowedChat(chatID) || !bot.isAllowedUser(owner) {
+		return guessText(lang, "猜歌不可用。", "Game unavailable.")
+	}
 	sources := guessSources(lang)
 	if !options.valid(sources) {
 		return guessText(lang, "设置失效，请重新发送 /guess", "Invalid settings. Send /guess again.")
@@ -118,6 +129,9 @@ func (bot *TelegramBot) startGuess(chatID, owner int64, options guessOptions, me
 	manager := &bot.guess
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
+	if !manager.access.allows(accessID) {
+		return bot.guessDenied(chat, owner)
+	}
 	if manager.games[chatID] != nil {
 		return guessText(lang, "这里已经开局了，回复当前语音就能参与。", "Already playing. Reply to the current voice message.")
 	}
@@ -128,16 +142,17 @@ func (bot *TelegramBot) startGuess(chatID, owner int64, options guessOptions, me
 		manager.games = make(map[int64]*guessGame)
 		manager.workers = make(chan struct{}, guessMaxWorkers)
 	}
-	ctx, cancel := context.WithCancel(bot.shutdownContext())
-	game := &guessGame{bot: bot, chatID: chatID, owner: owner, lang: lang, options: options,
-		source: sources[options.source], ctx: ctx, cancel: cancel}
+	accessCtx, revoke := context.WithCancel(bot.shutdownContext())
+	ctx, cancel := context.WithCancel(accessCtx)
+	game := &guessGame{bot: bot, chatID: chatID, owner: owner, accessID: accessID, lang: lang, options: options,
+		source: sources[options.source], accessCtx: accessCtx, revoke: revoke, ctx: ctx, cancel: cancel}
 	manager.games[chatID] = game
 	delete(manager.panels, autoDeleteKey(chatID, menuID))
 	manager.wg.Add(1)
 	go func() {
 		defer manager.wg.Done()
 		defer manager.release(game)
-		defer cancel()
+		defer revoke()
 		runWithRecovery("guess game", func(error) {
 			game.finish(game.text("猜歌中断，请重新发送 /guess。", "Game interrupted. Send /guess again."), guessSong{}, nil)
 		}, func() { game.play(menuID) })
@@ -150,16 +165,15 @@ func (game *guessGame) text(zh, en string) string {
 }
 
 func (game *guessGame) finish(text string, song guessSong, tracks []guessTrack) {
-	if game.bot.isShuttingDown() {
+	if game.accessCtx.Err() != nil {
 		return
 	}
 	manager := &game.bot.guess
-	manager.release(game)
 	text = strings.TrimSpace(text)
 	keys := game.finalKeys(song, len(tracks) > 0)
-	id, err := game.bot.sendMessageWithReplyReturn(game.chatID, text, keys, 0)
+	id, err := game.bot.sendMessageWithReplyContext(game.accessCtx, game.chatID, text, keys, 0)
 	if err != nil {
-		if !game.bot.isShuttingDown() {
+		if game.accessCtx.Err() == nil {
 			logWarnf("guess results failed chat=%d: %v", game.chatID, game.bot.sanitizeTelegramErr(err))
 		}
 		return
@@ -254,11 +268,14 @@ func (game *guessGame) takeQuestion(deck []guessSong, pending <-chan guessQuesti
 
 func (game *guessGame) play(menuID int) {
 	bot := game.bot
+	if game.accessCtx.Err() != nil {
+		return
+	}
 	loading := game.settings()
 	if menuID > 0 {
-		_ = bot.editMessageText(game.chatID, menuID, loading, InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}})
+		_ = bot.editMessageTextWithMode(game.ctx, game.chatID, menuID, loading, InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{}}, false)
 	} else {
-		_ = bot.sendMessage(game.chatID, loading, nil)
+		_, _ = bot.sendMessageWithReplyContext(game.ctx, game.chatID, loading, nil, 0)
 	}
 
 	var match guessMatch
@@ -336,7 +353,7 @@ func (game *guessGame) play(menuID int) {
 				note = game.text("\n本题仅计入本局，累计积分保存失败。", "\nThis point could not be saved to the all-time board.")
 			}
 		}
-		if bot.isShuttingDown() {
+		if game.accessCtx.Err() != nil {
 			return
 		}
 		board := match.scores.ranking(game.lang, 5)
@@ -354,6 +371,9 @@ func (game *guessGame) play(menuID int) {
 		}
 		proceed, err := game.intermission(round.voiceID, reveal, board, song)
 		if err != nil {
+			if game.accessCtx.Err() != nil {
+				return
+			}
 			logWarnf("guess reveal failed chat=%d: %v", game.chatID, bot.sanitizeTelegramErr(err))
 			reason = reveal
 			lastSong = song
@@ -415,7 +435,7 @@ func (game *guessGame) intermission(voiceID int, reveal, board string, song gues
 	} else {
 		text += game.text("\n\n请发起人选择下一题或结束。", "\n\nHost, choose Next or End.")
 	}
-	id, err := game.bot.sendMessageWithReplyReturn(game.chatID, text, game.betweenKeys(song), voiceID)
+	id, err := game.bot.sendMessageWithReplyContext(game.accessCtx, game.chatID, text, game.betweenKeys(song), voiceID)
 	if err != nil {
 		return false, err
 	}
@@ -458,6 +478,8 @@ func (bot *TelegramBot) handleGuessReply(message *Message) bool {
 	if game == nil || message.ReplyToMessage == nil {
 		return false
 	}
+	userID := messageUserID(message)
+	eligible := message.From != nil && !message.From.IsBot && guessAccessID(message.Chat, userID) == game.accessID && bot.canGuess(message.Chat, userID)
 	game.mu.Lock()
 	round := game.current
 	if round == nil || message.ReplyToMessage.MessageID != round.voiceID {
@@ -465,7 +487,7 @@ func (bot *TelegramBot) handleGuessReply(message *Message) bool {
 		return false
 	}
 	now := time.Now()
-	if message.From == nil || message.From.IsBot || message.From.ID <= 0 || !now.Before(round.deadline) || game.ctx.Err() != nil {
+	if !eligible || !now.Before(round.deadline) || game.ctx.Err() != nil {
 		game.mu.Unlock()
 		return true
 	}
@@ -490,7 +512,7 @@ func (bot *TelegramBot) handleGuessReply(message *Message) bool {
 		case guessOnlyTitle:
 			text = game.text("歌名对了，再猜猜歌手。答错不扣分。", "Right title! Try another artist. No penalty.")
 		}
-		_ = bot.sendMessageWithReply(message.Chat.ID, text, nil, message.MessageID)
+		_, _ = bot.sendMessageWithReplyContext(game.ctx, message.Chat.ID, text, nil, message.MessageID)
 	}
 	return true
 }

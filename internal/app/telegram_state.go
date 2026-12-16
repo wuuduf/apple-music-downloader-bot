@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,7 @@ type telegramPersistedAutoDelete struct {
 }
 
 type telegramPersistedState struct {
+	GuessAccessOverrides map[int64]bool                      `json:"guess_access_overrides,omitempty"`
 	GuessScores          map[int64]guessScores               `json:"guess_scores,omitempty"`
 	Version              int                                 `json:"version"`
 	SavedAt              time.Time                           `json:"saved_at"`
@@ -258,7 +260,10 @@ func (b *TelegramBot) saveRuntimeStateNow() error {
 	// renamed over a newer one.
 	b.stateMu.Lock()
 	defer b.stateMu.Unlock()
-	snapshot := b.buildRuntimeStateSnapshot()
+	return b.writeRuntimeState(b.buildRuntimeStateSnapshot())
+}
+
+func (b *TelegramBot) writeRuntimeState(snapshot telegramPersistedState) error {
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -271,20 +276,21 @@ func (b *TelegramBot) saveRuntimeStateNow() error {
 
 func (b *TelegramBot) buildRuntimeStateSnapshot() telegramPersistedState {
 	state := telegramPersistedState{
-		GuessScores:        b.guess.snapshotScores(),
-		Version:            telegramStateVersion,
-		SavedAt:            time.Now(),
-		Pending:            make(map[int64]map[int]PendingSelection),
-		PendingTransfers:   make(map[int64]map[int]PendingTransfer),
-		PendingMVStreams:   make(map[int64]map[int]PendingMVStream),
-		PendingArtistModes: make(map[int64]map[int]PendingArtistMode),
-		Subscriptions:      make(map[string]telegramSubscription),
-		TemporaryReleases:  make(map[string]telegramTemporaryRelease),
-		Requests:           []telegramPersistedRequest{},
-		InflightKeys:       []string{},
-		AutoDelete:         []telegramPersistedAutoDelete{},
-		ChatSettings:       make(map[int64]ChatDownloadSettings),
-		SearchMeta:         make(map[string]AudioMeta),
+		GuessAccessOverrides: b.guess.snapshotAccess(),
+		GuessScores:          b.guess.snapshotScores(),
+		Version:              telegramStateVersion,
+		SavedAt:              time.Now(),
+		Pending:              make(map[int64]map[int]PendingSelection),
+		PendingTransfers:     make(map[int64]map[int]PendingTransfer),
+		PendingMVStreams:     make(map[int64]map[int]PendingMVStream),
+		PendingArtistModes:   make(map[int64]map[int]PendingArtistMode),
+		Subscriptions:        make(map[string]telegramSubscription),
+		TemporaryReleases:    make(map[string]telegramTemporaryRelease),
+		Requests:             []telegramPersistedRequest{},
+		InflightKeys:         []string{},
+		AutoDelete:           []telegramPersistedAutoDelete{},
+		ChatSettings:         make(map[int64]ChatDownloadSettings),
+		SearchMeta:           make(map[string]AudioMeta),
 	}
 
 	b.pendingMu.Lock()
@@ -482,11 +488,12 @@ func (b *TelegramBot) readRuntimeState() (*telegramPersistedState, error) {
 }
 
 func (b *TelegramBot) applyRuntimeState(state *telegramPersistedState) {
+	b.guess.mu.Lock()
+	b.guess.access.overrides = maps.Clone(state.GuessAccessOverrides)
 	if b.store == nil {
-		b.guess.mu.Lock()
 		b.guess.scores = state.GuessScores
-		b.guess.mu.Unlock()
 	}
+	b.guess.mu.Unlock()
 	b.pendingMu.Lock()
 	b.pending = make(map[int64]map[int]*PendingSelection)
 	for chatID, pendingMap := range state.Pending {

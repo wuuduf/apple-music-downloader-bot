@@ -116,11 +116,15 @@ type ConfigSet struct {
 	TelegramMiniAppAlbums  []string `yaml:"telegram-miniapp-allowed-albums"`
 	TelegramDBFile         string   `yaml:"telegram-db-file"`
 
-	TelegramGuessEnabled     *bool           `yaml:"telegram-guess-enabled"`
-	TelegramGuessStorefronts []string        `yaml:"telegram-guess-storefronts"`
-	TelegramGuessPlaylists   []GuessPlaylist `yaml:"telegram-guess-playlists"`
-	TelegramGuessAudioDir    string          `yaml:"telegram-guess-audio-dir"`
-	TelegramGuessLocalDir    string          `yaml:"telegram-guess-local-dir"`
+	TelegramGuessEnabled                 *bool           `yaml:"telegram-guess-enabled"`
+	TelegramGuessPrivateWhitelistEnabled *bool           `yaml:"telegram-guess-private-whitelist-enabled"`
+	TelegramGuessGroupWhitelistEnabled   *bool           `yaml:"telegram-guess-group-whitelist-enabled"`
+	TelegramGuessPrivateUserIDs          []int64         `yaml:"telegram-guess-private-user-ids"`
+	TelegramGuessGroupChatIDs            []int64         `yaml:"telegram-guess-group-chat-ids"`
+	TelegramGuessStorefronts             []string        `yaml:"telegram-guess-storefronts"`
+	TelegramGuessPlaylists               []GuessPlaylist `yaml:"telegram-guess-playlists"`
+	TelegramGuessAudioDir                string          `yaml:"telegram-guess-audio-dir"`
+	TelegramGuessLocalDir                string          `yaml:"telegram-guess-local-dir"`
 
 	// Publish the /help command list as the Telegram "/" menu on startup
 	// (setMyCommands). Off by default because it replaces BotFather's menu.

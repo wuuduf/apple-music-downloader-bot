@@ -13,7 +13,7 @@ func (b *TelegramBot) handleCommandWithContext(chatID int64, chatType string, us
 	case "amwhoami":
 		_ = b.sendMessageWithReply(chatID, formatWhoAmIText(userID, chatID), nil, replyToID)
 	case "guess":
-		b.handleGuessCommand(chatID, userID, args, replyToID)
+		b.handleGuessCommand(Chat{ID: chatID, Type: chatType}, userID, args, replyToID)
 	case "status":
 		_ = b.sendMessageWithReply(chatID, b.formatStatusText(chatID), nil, replyToID)
 	case "queue":

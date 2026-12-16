@@ -17,6 +17,15 @@ import (
 	"github.com/wuuduf/applemusic-telegram-bot/utils/structs"
 )
 
+func newAllowedGuessEnv(t *testing.T, configure func()) *e2eEnv {
+	t.Helper()
+	return newE2EEnv(t, func() {
+		Config.TelegramGuessPrivateUserIDs = []int64{e2eUserID, 8}
+		Config.TelegramGuessGroupChatIDs = []int64{-110}
+		configure()
+	})
+}
+
 func guessTestServer(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
 	server := httptest.NewServer(handler)
@@ -78,12 +87,98 @@ func waitGuessRecap(t *testing.T, telegram *fakeTelegram, bot *TelegramBot, chat
 		bot.guess.mu.Lock()
 		defer bot.guess.mu.Unlock()
 		_, ok := bot.guess.recaps[key]
-		return true, ok
+		return true, ok && bot.guess.games[chatID] == nil
 	})
 }
 
-func TestGuessE2EChartVoiceScoringAndRestart(t *testing.T) {
+func waitGuessIdle(t *testing.T, telegram *fakeTelegram, bot *TelegramBot) {
+	t.Helper()
+	waitFor(t, telegram, "game finished and released", func(_ []fakeTelegramCall) (bool, bool) {
+		return true, bot.guess.active() == 0
+	})
+}
+
+func TestGuessE2EAccessAndRevocation(t *testing.T) {
+	dir := t.TempDir()
+	makeGuessSample(t, dir, "Singer - Unreleased answer", 18)
 	env := newE2EEnv(t, func() {
+		Config.TelegramGuessLocalDir = dir
+		Config.TelegramGuessPrivateUserIDs = nil
+		Config.TelegramGuessGroupChatIDs = nil
+	})
+	runtime := env.start()
+	telegram, bot := env.telegram, runtime.bot
+	private := Chat{ID: e2eChatID, Type: "private"}
+	admin := Chat{ID: e2eAdminID, Type: "private"}
+	group := Chat{ID: -1006543210123, Type: "supergroup"}
+	seq := 5000
+	say := func(chat Chat, user int64, text, want string) fakeTelegramCall {
+		t.Helper()
+		before := telegram.callCount()
+		seq++
+		telegram.push(Update{Message: &Message{MessageID: seq, Chat: chat, From: &User{ID: user}, Text: text}})
+		return telegram.waitForMessage(t, before, want)
+	}
+	tapDenied := func(chat Chat, user int64, id int, data, want string) {
+		t.Helper()
+		before := telegram.callCount()
+		seq++
+		telegram.push(Update{CallbackQuery: &CallbackQuery{ID: strconv.Itoa(seq), From: &User{ID: user},
+			Message: &Message{Chat: chat, MessageID: id}, Data: data}})
+		waitGuessCall(t, telegram, before, "answerCallbackQuery", want)
+	}
+	say(private, private.ID, "/guess local 1", "private allowlist")
+	say(group, private.ID, "/guess rank", "猜歌群聊白名单")
+	say(group, private.ID, "/guess allow group", "只有 Bot 管理员")
+	say(private, private.ID, "/amwhoami", strconv.FormatInt(private.ID, 10))
+	say(admin, admin.ID, "/guess allow private 42", "42 · 已在名单内")
+	panel := say(private, private.ID, "/guess", "Guess the song")
+	say(group, private.ID, "/guess local 1", "猜歌群聊白名单")
+	say(admin, admin.ID, "/guess remove private 42", "42 · 不在名单内")
+	key := autoDeleteKey(private.ID, panel.MessageID)
+	deadline := func() time.Time {
+		bot.autoDeleteMu.Lock()
+		defer bot.autoDeleteMu.Unlock()
+		return bot.autoDeleteDeadline[key]
+	}
+	expires := deadline()
+	for _, data := range []string{guessTestButton(t, panel, "Start"), "guess:rank", "guess:me", "guess:again", "guess:tracks:0", "guess:mode:hard"} {
+		tapDenied(private, private.ID, panel.MessageID, data, "private allowlist")
+	}
+	if expires.IsZero() || !deadline().Equal(expires) || bot.guess.active() != 0 {
+		t.Fatal("denied buttons extended or started a game")
+	}
+	say(group, admin.ID, "/guess allow group", "-1006543210123 · 已在名单内")
+	say(private, private.ID, "/guess rank", "private allowlist")
+	before := telegram.callCount()
+	say(group, private.ID, "/guess local 1", "本地题库")
+	voice := waitGuessPrompt(t, telegram, bot, group.ID, before)
+	say(admin, admin.ID, "/guess remove group -1006543210123", "-1006543210123 · 不在名单内")
+	waitGuessIdle(t, telegram, bot)
+	tapDenied(group, private.ID, voice.MessageID, "guess:hint", "猜歌群聊白名单")
+	say(group, private.ID, "/guess 5", "猜歌群聊白名单")
+	say(admin, admin.ID, "/guess allow private 42", "42 · 已在名单内")
+	runtime.stop()
+	calls, _, _ := telegram.snapshot()
+	if countGuessVoices(calls) != 1 {
+		t.Fatal("unexpected voice delivery")
+	}
+	for _, call := range calls {
+		if strings.Contains(call.Fields["text"], "Unreleased answer") || strings.Contains(call.Fields["text"], "本局结束") {
+			t.Fatal("revocation revealed the answer")
+		}
+	}
+	restarted := env.start()
+	say(private, private.ID, "/guess rank", "Chat leaderboard")
+	say(group, private.ID, "/guess rank", "猜歌群聊白名单")
+	if scores, err := restarted.bot.guessLeaders(group.ID); err != nil || len(scores) != 0 {
+		t.Fatal("revoked round scored", scores, err)
+	}
+	env.assertNoUnexpectedAppleRequests()
+}
+
+func TestGuessE2EChartVoiceScoringAndRestart(t *testing.T) {
+	env := newAllowedGuessEnv(t, func() {
 		Config.TelegramGuessStorefronts = nil
 		Config.TelegramGuessPlaylists = nil
 		Config.TelegramGuessAudioDir = ""
@@ -205,7 +300,7 @@ func TestGuessE2EGroupPlaylistManualProgress(t *testing.T) {
 	for _, id := range []string{"11001", "11002"} {
 		makeGuessSample(t, dir, id, 19)
 	}
-	env := newE2EEnv(t, func() {
+	env := newAllowedGuessEnv(t, func() {
 		Config.TelegramGuessAudioDir = dir
 		Config.TelegramGuessStorefronts = []string{"cn"}
 		Config.TelegramGuessPlaylists = []structs.GuessPlaylist{{Name: "自选歌单", URL: "https://music.apple.com/hk/playlist/music/pl.test"}}
@@ -282,14 +377,15 @@ func TestGuessE2EGroupPlaylistManualProgress(t *testing.T) {
 	telegram.waitForMessage(t, before, "Jelly 答对了")
 	say(1, "/guess stop", 0)
 	telegram.waitForMessage(t, before, "答对 1　超时 0　跳过 1")
+	waitGuessIdle(t, telegram, bot)
 	scores, err := bot.guessLeaders(chat.ID)
-	if err != nil || len(scores) != 1 || scores[2].Points != 1 || bot.guess.active() != 0 {
+	if err != nil || len(scores) != 1 || scores[2].Points != 1 {
 		t.Fatal("wrong winner", scores, err)
 	}
 }
 
 func TestGuessE2EEmptyPoolStopAndShutdown(t *testing.T) {
-	env := newE2EEnv(t, func() {
+	env := newAllowedGuessEnv(t, func() {
 		Config.TelegramGuessStorefronts = []string{"cn"}
 		Config.FFmpegPath = "go"
 	})
@@ -312,9 +408,7 @@ func TestGuessE2EEmptyPoolStopAndShutdown(t *testing.T) {
 	telegram := env.telegram
 	telegram.sendText(e2eUserID, "/guess 1")
 	telegram.waitForMessage(t, 0, "No playable songs")
-	if runtime.bot.guess.active() != 0 {
-		t.Fatal("empty game still active")
-	}
+	waitGuessIdle(t, telegram, runtime.bot)
 	for attempt := range 2 {
 		before := telegram.callCount()
 		telegram.sendText(e2eUserID, "/guess free")
@@ -336,9 +430,7 @@ func TestGuessE2EEmptyPoolStopAndShutdown(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("game did not cancel its in-flight request")
 		}
-		if runtime.bot.guess.active() != 0 {
-			t.Fatal("game still active after stop")
-		}
+		waitGuessIdle(t, telegram, runtime.bot)
 	}
 	if calls.Load() != 3 {
 		t.Fatal("unexpected catalog requests", calls.Load())
@@ -346,7 +438,7 @@ func TestGuessE2EEmptyPoolStopAndShutdown(t *testing.T) {
 }
 
 func TestGuessE2EFixedGamePrefetchAndStop(t *testing.T) {
-	env := newE2EEnv(t, func() {
+	env := newAllowedGuessEnv(t, func() {
 		Config.TelegramGuessStorefronts = []string{"cn"}
 		Config.TelegramGuessAudioDir = ""
 	})
@@ -427,7 +519,7 @@ func TestGuessE2EAutoAdvanceAndFreshReplay(t *testing.T) {
 	for _, title := range []string{"One", "Two", "Three"} {
 		makeGuessSample(t, dir, "Singer - "+title, 20)
 	}
-	env := newE2EEnv(t, func() {
+	env := newAllowedGuessEnv(t, func() {
 		Config.TelegramGuessLocalDir = dir
 		Config.TelegramGuessAudioDir = ""
 	})
@@ -484,7 +576,7 @@ func TestGuessE2EAutoAdvanceAndFreshReplay(t *testing.T) {
 func TestGuessE2ELocalIntroRecapAndReplay(t *testing.T) {
 	dir := t.TempDir()
 	makeGuessSample(t, dir, "歌手 - 这首歌 (feat. Guest)", 18)
-	env := newE2EEnv(t, func() {
+	env := newAllowedGuessEnv(t, func() {
 		Config.TelegramGuessLocalDir = dir
 		Config.TelegramGuessAudioDir = ""
 	})
@@ -558,7 +650,7 @@ func TestGuessE2ELocalIntroRecapAndReplay(t *testing.T) {
 func TestGuessE2ELocalShutdownAfterWin(t *testing.T) {
 	dir := t.TempDir()
 	makeGuessSample(t, dir, "周杰倫 - 晴天 (Live)", 20)
-	env := newE2EEnv(t, func() {
+	env := newAllowedGuessEnv(t, func() {
 		Config.TelegramGuessLocalDir = dir
 		Config.TelegramGuessAudioDir = ""
 	})

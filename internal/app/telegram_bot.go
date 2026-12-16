@@ -79,6 +79,7 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	registerLogSecret(token)
 	bot := &TelegramBot{
+		guess:                   guessManager{access: newGuessAccess(Config)},
 		token:                   token,
 		apiBase:                 apiBase,
 		proxyInfo:               proxyInfo,

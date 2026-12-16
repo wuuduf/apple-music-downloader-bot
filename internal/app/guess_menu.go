@@ -122,11 +122,23 @@ func (manager *guessManager) updatePanel(chatID int64, messageID int, owner int6
 	return panel.options, true
 }
 
-func (bot *TelegramBot) handleGuessCommand(chatID, owner int64, args []string, replyToID int) {
+func (bot *TelegramBot) handleGuessCommand(chat Chat, owner int64, args []string, replyToID int) {
+	chatID := chat.ID
 	lang := bot.getChatLanguage(chatID)
 	reply := func(text string) { _ = bot.sendMessageWithReply(chatID, text, nil, replyToID) }
+	if len(args) > 0 {
+		switch strings.ToLower(args[0]) {
+		case "access", "allow", "remove":
+			reply(bot.guessAccessCommand(chat, owner, args))
+			return
+		}
+	}
 	if !guessEnabled() {
 		reply(guessText(lang, "管理员已关闭猜歌。", "The admin disabled this game."))
+		return
+	}
+	if !bot.canGuess(chat, owner) {
+		reply(bot.guessDenied(chat, owner))
 		return
 	}
 	game := bot.guess.game(chatID)
@@ -192,7 +204,7 @@ func (bot *TelegramBot) handleGuessCommand(chatID, owner int64, args []string, r
 			reply(guessText(lang, "用法：/guess [local] [1-20|free] 或 /guess [rank|skip|next|stop]", "Usage: /guess [local] [1-20|free] or /guess [rank|skip|next|stop]"))
 			return
 		}
-		if message := bot.startGuess(chatID, owner, guessOptions{source: source, mode: guessRandom, rounds: rounds}, 0); message != "" {
+		if message := bot.startGuess(chat, owner, guessOptions{source: source, mode: guessRandom, rounds: rounds}, 0); message != "" {
 			reply(message)
 		}
 	}
@@ -215,6 +227,12 @@ func (bot *TelegramBot) handleGuessCallback(callback *CallbackQuery) {
 		answer(guessText(lang, "猜歌不可用。", "Game unavailable."))
 		return
 	}
+	chat := callback.Message.Chat
+	if !bot.canGuess(chat, userID) {
+		answer(bot.guessDenied(chat, userID))
+		return
+	}
+	bot.markMessageInteraction(chatID, messageID)
 	action, value, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(callback.Data), "guess:"), ":")
 	switch action {
 	case "source", "mode", "rounds", "start":
@@ -224,14 +242,14 @@ func (bot *TelegramBot) handleGuessCallback(callback *CallbackQuery) {
 			return
 		}
 		if action == "start" {
-			answer(bot.startGuess(chatID, userID, options, messageID))
+			answer(bot.startGuess(chat, userID, options, messageID))
 			return
 		}
 		answer("")
 		text, keys := guessSetup(lang, options)
 		_ = bot.editMessageText(chatID, messageID, text, keys)
 	case "tracks", "results", "again":
-		bot.showGuessRecap(chatID, userID, messageID, action, value, answer)
+		bot.showGuessRecap(chat, userID, messageID, action, value, answer)
 	case "me":
 		standing, err := bot.guessPlayerStanding(chatID, userID)
 		switch {
@@ -249,7 +267,7 @@ func (bot *TelegramBot) handleGuessCallback(callback *CallbackQuery) {
 		if action == "rank" {
 			args = []string{"rank"}
 		}
-		bot.handleGuessCommand(chatID, userID, args, messageID)
+		bot.handleGuessCommand(chat, userID, args, messageID)
 	default:
 		if game := bot.guess.game(chatID); game != nil {
 			answer(game.control(userID, messageID, action))

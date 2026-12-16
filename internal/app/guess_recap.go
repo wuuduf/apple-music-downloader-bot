@@ -103,7 +103,8 @@ func (recap guessRecap) trackPage(page int) (string, InlineKeyboardMarkup, bool)
 	return text.String(), InlineKeyboardMarkup{InlineKeyboard: append(rows, nav)}, true
 }
 
-func (bot *TelegramBot) showGuessRecap(chatID, userID int64, messageID int, action, value string, answer func(string)) {
+func (bot *TelegramBot) showGuessRecap(chat Chat, userID int64, messageID int, action, value string, answer func(string)) {
+	chatID := chat.ID
 	bot.guess.mu.Lock()
 	recap, ok := bot.guess.recaps[autoDeleteKey(chatID, messageID)]
 	bot.guess.mu.Unlock()
@@ -118,7 +119,7 @@ func (bot *TelegramBot) showGuessRecap(chatID, userID int64, messageID int, acti
 			answer(guessText(recap.lang, "请发起人再开一局，或用 /guess 自己开局。", "Only the host or a bot admin can replay. Try /guess."))
 			return
 		}
-		answer(bot.startGuess(chatID, userID, recap.options, 0))
+		answer(bot.startGuess(chat, userID, recap.options, 0))
 		return
 	case "tracks":
 		page, err := strconv.Atoi(value)

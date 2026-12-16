@@ -143,11 +143,11 @@ func (b *TelegramBot) answerInlineQuery(inlineQueryID string, results any, perso
 }
 
 func (b *TelegramBot) editMessageText(chatID int64, messageID int, text string, markup any) error {
-	return b.editMessageTextWithMode(chatID, messageID, text, markup, false)
+	return b.editMessageTextWithMode(b.operationContext(), chatID, messageID, text, markup, false)
 }
 
 func (b *TelegramBot) editMessageTextBestEffort(chatID int64, messageID int, text string, markup any) error {
-	return b.editMessageTextWithMode(chatID, messageID, text, markup, true)
+	return b.editMessageTextWithMode(b.operationContext(), chatID, messageID, text, markup, true)
 }
 
 var editMessageTextErrorText = telegramErrorText(
@@ -160,11 +160,10 @@ var editMessageTextErrorText = telegramErrorText(
 	telegramErrorDescription("telegram editMessageText"),
 )
 
-func (b *TelegramBot) editMessageTextWithMode(chatID int64, messageID int, text string, markup any, bestEffort bool) error {
+func (b *TelegramBot) editMessageTextWithMode(ctx context.Context, chatID int64, messageID int, text string, markup any, bestEffort bool) error {
 	if messageID == 0 {
 		return nil
 	}
-	ctx := b.operationContext()
 	if bestEffort {
 		if !b.tryTelegramSend(chatID) {
 			return errTelegramSendDeferred

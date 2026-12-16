@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,7 +199,15 @@ func buildMultipartSingleFileEnvelope(fields []multipartField, fileField string,
 			return "", nil, nil, err
 		}
 	}
-	if _, err := writer.CreateFormFile(fileField, fileName); err != nil {
+	if fileField == "voice" {
+		_, err = writer.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {multipart.FileContentDisposition(fileField, fileName)},
+			"Content-Type":        {"audio/mp4"},
+		})
+	} else {
+		_, err = writer.CreateFormFile(fileField, fileName)
+	}
+	if err != nil {
 		return "", nil, nil, err
 	}
 	prefixLen := envelope.Len()
@@ -1450,7 +1459,7 @@ func makeTempFlacPath() (string, error) {
 
 func getAudioDurationSeconds(ctx context.Context, path string) (float64, error) {
 	if _, err := exec.LookPath("ffprobe"); err == nil {
-		result, err := runExternalCommand(ctx, "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path)
+		result, err := runExternalCommand(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path)
 		if err == nil {
 			value := strings.TrimSpace(result.Stdout)
 			if value != "" {
@@ -1461,7 +1470,7 @@ func getAudioDurationSeconds(ctx context.Context, path string) (float64, error) 
 		}
 	}
 
-	outResult, _ := runExternalCommand(ctx, Config.FFmpegPath, "-i", path)
+	outResult, _ := runExternalCommand(ctx, ffmpegBinary(), "-protocol_whitelist", "file", "-i", path)
 	match := ffmpegDurationRe.FindStringSubmatch(outResult.Combined)
 	if len(match) != 4 {
 		return 0, fmt.Errorf("failed to read duration from ffmpeg output")

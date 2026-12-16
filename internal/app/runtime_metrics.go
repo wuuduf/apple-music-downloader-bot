@@ -56,11 +56,12 @@ type taskTypeCurrentStats struct {
 }
 
 type telegramTaskLoad struct {
-	Queued   int
-	Active   int
-	Limit    int
-	Inflight int
-	Tracked  int
+	GuessGames int
+	Queued     int
+	Active     int
+	Limit      int
+	Inflight   int
+	Tracked    int
 }
 
 var appRuntimeMetrics = &runtimeMetrics{}
@@ -264,20 +265,25 @@ func (b *TelegramBot) dailyRestartTaskLoad() telegramTaskLoad {
 	}
 	queued, active, limit := b.queueStats()
 	return telegramTaskLoad{
-		Queued:   queued,
-		Active:   active,
-		Limit:    limit,
-		Inflight: b.inflightCount(),
-		Tracked:  b.trackedRequestCount(),
+		GuessGames: b.guess.active(),
+		Queued:     queued,
+		Active:     active,
+		Limit:      limit,
+		Inflight:   b.inflightCount(),
+		Tracked:    b.trackedRequestCount(),
 	}
 }
 
 func (l telegramTaskLoad) hasPendingWork() bool {
-	return l.Queued > 0 || l.Active > 0 || l.Inflight > 0
+	return l.Queued > 0 || l.Active > 0 || l.Inflight > 0 || l.GuessGames > 0
 }
 
 func (l telegramTaskLoad) String() string {
-	return fmt.Sprintf("queue=%d active=%d/%d inflight=%d tracked=%d", l.Queued, l.Active, l.Limit, l.Inflight, l.Tracked)
+	text := fmt.Sprintf("queue=%d active=%d/%d inflight=%d tracked=%d", l.Queued, l.Active, l.Limit, l.Inflight, l.Tracked)
+	if l.GuessGames > 0 {
+		text += fmt.Sprintf(" games=%d", l.GuessGames)
+	}
+	return text
 }
 
 func orderedTaskTypes(taskTotals map[string]taskTypeLifecycleTotals, current map[string]taskTypeCurrentStats) []string {

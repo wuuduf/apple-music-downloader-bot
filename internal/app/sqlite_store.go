@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	telegramStoreSchemaVersion = 3
+	telegramStoreSchemaVersion = 4
 
 	storageBackendSQLite = "sqlite"
 	storageBackendJSON   = "json"
@@ -157,6 +157,10 @@ func (s *telegramStore) migrate() error {
 			generation TEXT NOT NULL, value TEXT NOT NULL, releases TEXT NOT NULL,
 			PRIMARY KEY(owner, storefront, artist))`,
 		`CREATE INDEX IF NOT EXISTS mini_subscriptions_artist ON mini_subscriptions (storefront,artist)`,
+		`CREATE TABLE IF NOT EXISTS guess_scores (
+			chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL,
+			points INTEGER NOT NULL, best_ms INTEGER NOT NULL, PRIMARY KEY(chat_id,user_id))`,
+		`CREATE INDEX IF NOT EXISTS guess_ranking ON guess_scores (chat_id,points DESC,best_ms,user_id)`,
 		fmt.Sprintf("PRAGMA user_version = %d", telegramStoreSchemaVersion),
 	}
 	tx, err := s.db.Begin()

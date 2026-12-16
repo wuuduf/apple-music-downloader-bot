@@ -19,6 +19,9 @@ func (b *TelegramBot) handleMessage(msg *Message) {
 	text := strings.TrimSpace(msg.Text)
 	if cmd, args, ok := parseCommand(text); ok {
 		cmd = normalizeTelegramBotCommand(cmd)
+		if cmd == "guess" && msg.From != nil && msg.From.IsBot {
+			return
+		}
 		if !b.isAllowedChat(msg.Chat.ID) {
 			// Allow querying chat_id even when not in allowlist.
 			if cmd == "id" && len(args) == 0 {
@@ -50,6 +53,9 @@ func (b *TelegramBot) handleMessage(msg *Message) {
 	}
 	if !b.isAllowedUser(messageUserID(msg)) {
 		_ = b.sendMessage(msg.Chat.ID, b.localizeOutgoingText(msg.Chat.ID, "Not authorized for this bot."), nil)
+		return
+	}
+	if msg.ReplyToMessage != nil && b.handleGuessReply(msg) {
 		return
 	}
 	if len(extractAppleMusicURLs(text)) > 0 && !b.allowUserAction(msg.Chat.ID, messageUserID(msg), msg.MessageID) {
@@ -126,6 +132,10 @@ func (b *TelegramBot) handleCallback(cb *CallbackQuery) {
 	b.markMessageInteraction(cb.Message.Chat.ID, cb.Message.MessageID)
 	defer b.finishActionCharge(cb.Message.Chat.ID)
 	data := strings.TrimSpace(cb.Data)
+	if strings.HasPrefix(data, "guess:") {
+		b.handleGuessCallback(cb)
+		return
+	}
 	if strings.HasPrefix(data, "admin:") {
 		b.handleAdminCallback(cb)
 		_ = b.answerCallbackQuery(cb.ID)
@@ -354,6 +364,10 @@ func (b *TelegramBot) cancelPanelAndDelete(chatID int64, messageID int) {
 }
 
 func (b *TelegramBot) clearPanelStateByMessage(chatID int64, messageID int) {
+	b.guess.mu.Lock()
+	delete(b.guess.panels, autoDeleteKey(chatID, messageID))
+	delete(b.guess.recaps, autoDeleteKey(chatID, messageID))
+	b.guess.mu.Unlock()
 	b.clearPendingByMessage(chatID, messageID)
 	b.clearPendingTransferByMessage(chatID, messageID)
 	b.clearPendingMVStreamByMessage(chatID, messageID)

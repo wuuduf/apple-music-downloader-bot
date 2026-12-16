@@ -51,6 +51,8 @@ type fakeTelegramCall struct {
 	// File is the uploaded file of a multipart request (nil otherwise).
 	File      []byte
 	FileName  string
+	FileType  string
+	FileField string
 	MessageID int // message_id returned to the bot
 }
 
@@ -212,6 +214,8 @@ func parseFakeTelegramRequest(r *http.Request, call *fakeTelegramCall) error {
 			}
 			call.File = data
 			call.FileName = headers[0].Filename
+			call.FileType = headers[0].Header.Get("Content-Type")
+			call.FileField = field
 		}
 	default:
 		if err := r.ParseForm(); err != nil {

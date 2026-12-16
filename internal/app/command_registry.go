@@ -104,6 +104,8 @@ var botCommands = []botCommand{
 		HelpZh: "查看或修改下载设置（音质/歌词/打包/线程等）", HelpEn: "View or change download settings (quality/lyrics/zip/workers)"},
 
 	// Other
+	{Name: "guess", Section: helpOther,
+		ArgsZh: "[轮数|rank|stop]", ArgsEn: "[rounds|rank|stop]", HelpZh: "听歌猜名，私聊挑战或群聊抢答", HelpEn: "Guess the song solo or with friends"},
 	{Name: "id", Aliases: []string{"i"}, Short: "i", Section: helpOther, RateLimitedWithArgs: true,
 		HelpZh: "查看我的 chat_id", HelpEn: "Show my chat_id"},
 	{Name: "amwhoami", Section: helpOther,

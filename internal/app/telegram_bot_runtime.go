@@ -166,6 +166,7 @@ func (b *TelegramBot) startRuntimeLoop() <-chan struct{} {
 // for the next runtime.
 func (b *TelegramBot) shutdownRuntime(loopDone <-chan struct{}) {
 	b.requestShutdown()
+	b.guess.stop()
 	b.miniApp.stop()
 	closeHTTPIdleConnections(b.pollClient)
 	closeHTTPIdleConnections(b.client)

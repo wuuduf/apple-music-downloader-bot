@@ -13,6 +13,13 @@ func GetPlaylistResp(storefront string, id string, language string, token string
 	return GetPlaylistRespWithContext(context.Background(), storefront, id, language, token)
 }
 
+func PlaylistTracksPage(ctx context.Context, storefront, id, language, token string, limit, offset int) (*SongResults, error) {
+	result := new(SongResults)
+	path := fmt.Sprintf("/v1/catalog/%s/playlists/%s/tracks", storefront, id)
+	err := catalogPage(ctx, path, language, token, limit, offset, url.Values{}, result)
+	return result, err
+}
+
 func GetPlaylistRespWithContext(ctx context.Context, storefront string, id string, language string, token string) (*PlaylistResp, error) {
 	obj := new(PlaylistResp)
 	err := doJSONWithRetry(ctx, token, obj, func(token string) (*http.Request, error) {

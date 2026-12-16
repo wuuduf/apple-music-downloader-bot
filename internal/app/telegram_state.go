@@ -53,6 +53,7 @@ type telegramPersistedAutoDelete struct {
 }
 
 type telegramPersistedState struct {
+	GuessScores          map[int64]guessScores               `json:"guess_scores,omitempty"`
 	Version              int                                 `json:"version"`
 	SavedAt              time.Time                           `json:"saved_at"`
 	Pending              map[int64]map[int]PendingSelection  `json:"pending,omitempty"`
@@ -270,6 +271,7 @@ func (b *TelegramBot) saveRuntimeStateNow() error {
 
 func (b *TelegramBot) buildRuntimeStateSnapshot() telegramPersistedState {
 	state := telegramPersistedState{
+		GuessScores:        b.guess.snapshotScores(),
 		Version:            telegramStateVersion,
 		SavedAt:            time.Now(),
 		Pending:            make(map[int64]map[int]PendingSelection),
@@ -480,6 +482,11 @@ func (b *TelegramBot) readRuntimeState() (*telegramPersistedState, error) {
 }
 
 func (b *TelegramBot) applyRuntimeState(state *telegramPersistedState) {
+	if b.store == nil {
+		b.guess.mu.Lock()
+		b.guess.scores = state.GuessScores
+		b.guess.mu.Unlock()
+	}
 	b.pendingMu.Lock()
 	b.pending = make(map[int64]map[int]*PendingSelection)
 	for chatID, pendingMap := range state.Pending {

@@ -26,8 +26,16 @@ func (b *TelegramBot) importLegacyJSONIntoStore(historyFile string, historyCap i
 		if err != nil {
 			return err
 		}
-		if _, err := decodeRuntimeState(data); err != nil {
+		state, err := decodeRuntimeState(data)
+		if err != nil {
 			return err
+		}
+		for chatID, scores := range state.GuessScores {
+			for userID, score := range scores {
+				if _, err := tx.Exec(guessScoreSQL, chatID, userID, score.Name, score.Points, score.BestMS); err != nil {
+					return err
+				}
+			}
 		}
 		return saveRuntimeStateTx(tx, data)
 	}); err != nil {

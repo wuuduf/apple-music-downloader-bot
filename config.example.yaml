@@ -97,6 +97,11 @@ telegram-db-file: ""              # SQLite database path. Empty -> telegram.db n
 telegram-miniapp-url: ""          # Empty disables the Mini App. Use a dedicated HTTPS origin, e.g. https://music.example.org
 telegram-miniapp-listen: "127.0.0.1:8090" # Behind an HTTPS reverse proxy. In Docker use 0.0.0.0:8090.
 telegram-miniapp-allowed-albums: [] # Empty disables Mini App delivery only. List authorized releases as "us:123456789".
+telegram-guess-enabled: true
+telegram-guess-storefronts: [cn, hk, tw]
+telegram-guess-playlists: []      # Optional list of {name, url} pairs. See README → Guess the song.
+telegram-guess-audio-dir: ""      # Empty uses catalog previews. Set a directory of authorized <song-id>.m4a/.mp3/.flac/.wav files for full-track and intro mode.
+telegram-guess-local-dir: ""      # Optional independent pool of authorized "Artist - Title.m4a" files. No Apple Music lookup.
 telegram-metrics-interval-sec: 60  # Periodic metrics/health log interval
 telegram-metrics-listen-addr: ""   # Optional HTTP metrics bind address, e.g. 127.0.0.1:9090 (empty = disabled). Bind to loopback, or set telegram-metrics-auth-token if exposed.
 telegram-metrics-auth-token: ""    # Optional bearer token protecting /metrics and /healthz. Send "Authorization: Bearer <token>" (?token=<token> still works but is deprecated: URLs end up in logs). Empty = no auth (safe only on loopback).

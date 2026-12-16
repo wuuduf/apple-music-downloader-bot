@@ -173,6 +173,7 @@ func applyTelegramAudioEmbeddingPolicy(session *DownloadSession, settings ChatDo
 }
 
 type TelegramBot struct {
+	guess      guessManager
 	miniApp    *miniApp
 	token      string
 	apiBase    string
@@ -425,8 +426,10 @@ type InlineQuery struct {
 }
 
 type User struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username,omitempty"`
+	ID        int64  `json:"id"`
+	Username  string `json:"username,omitempty"`
+	FirstName string `json:"first_name,omitempty"`
+	IsBot     bool   `json:"is_bot,omitempty"`
 }
 
 type Chat struct {

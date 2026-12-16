@@ -14,7 +14,7 @@
 
 Mini App 默认关闭，启用需要 SQLite 和独立 HTTPS 域名。获准用户可浏览目录、收藏专辑、订阅艺人新发行，在[任务页](docs/miniapp-previews/history.png)按来源查看 Mini App 任务和本人 Bot 私聊记录。新发行提醒仅发送 Apple Music 链接。管理员可在「我的」查看[近七天看板](docs/miniapp-previews/dashboard.png)，并通过 `telegram-miniapp-allowed-albums` 指定 Mini App 允许在私聊发送的专辑。
 
-**升级前请先停机，备份整个运行目录和配置。** 即使未启用 Mini App，启动新版 Bot 也会把 SQLite 升至版本 3。回滚旧程序需要恢复升级前的数据库。Compose 用户还需将 Telegram API 凭据迁移到环境变量。
+**升级前请先停机，备份整个运行目录和配置。** 使用 SQLite 的 Bot 启动时会把数据库升到版本 4，新增独立的猜歌积分表。回滚旧程序需要恢复升级前的数据库。Compose 用户还需将 Telegram API 凭据迁移到环境变量。
 
 ## 项目关系
 
@@ -43,6 +43,7 @@ Mini App 默认关闭，启用需要 SQLite 和独立 HTTPS 域名。获准用�
 - 权限系统：chat 白名单、管理员、用户白名单模式和黑名单
 - 归档系统：歌曲实时归档、缓存音频批量转存
 - 艺人订阅：检测新专辑、临时发行记录及正式刷新下载
+- 听歌猜名：私聊挑战或群聊抢答，支持热门榜、指定歌单和按聊天保存的累计榜
 - Wrapper 后端：支持旧单账号 `wrapper`，也支持多账号 `wrapper-manager + wrapper-shim`
 
 ## 运行依赖
@@ -53,7 +54,7 @@ Mini App 默认关闭，启用需要 SQLite 和独立 HTTPS 域名。获准用�
 - [wrapper](https://github.com/WorldObservationLog/wrapper)，或 [wrapper-manager](https://github.com/WorldObservationLog/wrapper-manager) + 本仓库的 `wrapper-shim`
 - [MP4Box / GPAC](https://gpac.io/downloads/gpac-nightly-builds/)
 - [mp4decrypt / Bento4](https://www.bento4.com/downloads/)（MV）；非 amd64 Docker 镜像会使用仓库内置 Go fallback
-- `ffmpeg`（FLAC、动态封面及可选转码）
+- `ffmpeg`（猜歌、FLAC、动态封面及可选转码），建议同时安装 `ffprobe` 用于检查音频时长
 
 ### Docker Compose
 
@@ -151,6 +152,49 @@ go run . --help
 - `/cancel <request_id>`：取消当前 chat 的指定任务
 - `/st [value]`：查看或修改格式、歌词、语言、ZIP、Worker、自动附件和歌曲赏析设置
 - `/amwhoami`：查看当前 `user_id / chat_id`
+- `/guess` 打开猜歌面板，`/guess 5` 直接开始 5 轮，`/guess rank` 查看当前聊天累计榜
+
+### 听歌猜名
+
+在私聊或群里发送 `/guess` 选择题库、模式和轮数，或用 `/guess 5` 直接试玩。默认从中国大陆、香港、台湾的 Apple Music 热门歌曲中抽 10 题，每题随机播 15 秒。还可以选单区榜单、管理员配置的歌单、本地题库或 5 秒困难模式。每个聊天同时进行一局，沿用 Bot 的聊天和用户权限。
+
+**回复当题语音**，输入 `周杰伦 - 晴天` 或 `周杰倫／晴天`。60 秒内首位答对者得 1 分，答错可重试。歌手和歌名都要匹配，支持繁简转换，忽略大小写、空格和常见标点。歌名末尾的 `(Live)`、`（现场版）`、`[2011 Remaster]`、`(feat. Guest)` 等说明可以省略，正式副标题仍须答对。私聊中只猜对一项时，Bot 会指出猜对了哪项。
+
+| 想做什么 | 操作 |
+| --- | --- |
+| 查进度、找回语音 | 局中再发 `/guess`，查看题号和剩余时间 |
+| 求提示 | 点语音下方的「提示」。开局提示歌手首字和歌名长度，20 秒后显示部分歌名，40 秒后显示歌手。提示和「本局榜」仅点击者可见 |
+| 固定轮数 | `/guess 1` 到 `/guess 20`。揭晓后 5 秒自动继续，本局不重复出题，题库不足时提前结算 |
+| 逐题决定是否继续 | 发送 `/guess free`，发起人每题揭晓后选择下一题或结束。等待 110 秒无操作自动结算。题库有至少两首可用歌曲时，全部出完后打乱重排 |
+| 控制游戏 | 发起人或 Bot 管理员可以用按钮或 `/guess skip` 跳题、`/guess next` 继续、`/guess stop` 结束 |
+| 看排名 | `/guess rank` 显示本聊天累计前十，同分按最快用时排序。点「我的成绩」私下查看自己的排名、积分和最快用时 |
+| 回顾和重开 | 结算时显示最快答题和最高连对。点「本场歌单」在原消息翻页查看已揭晓歌曲，最多保留最近 20 题。发起人或 Bot 管理员可点「原设置再来」 |
+
+固定局会在有空闲资源时提前准备下一题。重新开局优先避开本聊天最近 20 题。猜歌不消耗下载额度，也不会把题目放进下载队列或归档群。积分随 SQLite 或旧版 JSON 保存。对局、回顾和近期出题记录只保存在内存中，重启后需要重新开局。结算面板沿用 Bot 的 2 分钟无操作自动清理规则。
+
+#### 配置题库
+
+可在 `config.yaml` 中配置题库，修改后重启 Bot。歌单需替换为 Apple Music 可访问的公开歌单链接。Bot 最多从 6 个地区的[热门榜单](https://developer.apple.com/documentation/applemusicapi/charts)各取前 50 首，也可配置 8 个歌单，每个歌单最多读取 5 页[曲目](https://developer.apple.com/documentation/applemusicapi/fetch-a-relationship-on-this-resource-by-name-707nb)。题库信息缓存 10 分钟。
+
+```yaml
+telegram-guess-enabled: true
+telegram-guess-storefronts: [cn, hk, tw]
+telegram-guess-playlists:
+  - name: "华语经典"
+    url: "https://music.apple.com/cn/playlist/your-playlist/pl.replace-me"
+telegram-guess-audio-dir: ""
+telegram-guess-local-dir: ""
+```
+
+仅使用有权截取和发送的音源。两种本地目录可分别配置，都支持整曲随机截取和前奏模式。
+
+- 榜单和歌单默认使用 **Apple Music 试听片段**，随机范围受试听长度限制。
+- 如需**独立本地题库**，设置 `telegram-guess-local-dir`，放入 `歌手 - 歌名.m4a` 这样的文件，分隔符两侧各留一个空格。仅扫描目录顶层，忽略隐藏文件、子目录和符号链接。在面板中选「本地题库」，或发送 `/guess local 5`、`/guess local free`。此题库无需查询 Apple Music。`/guess local` 默认 10 题。
+- 如需**用本地音频播放榜单或歌单**，将 `telegram-guess-audio-dir` 设为包含 `123456789.m4a` 等文件的目录，文件名使用 Apple Music 歌曲 ID。只从榜单或歌单与本地文件的交集中抽题，不回退到在线试听。
+
+本地音频支持 `.m4a`、`.mp3`、`.flac` 和 `.wav`。请使用下载清理目录以外的专用目录，Docker 用户可只读挂载到 `/music-quiz` 并在配置中使用容器内路径。所有获准使用 Bot 的聊天都能选择配置好的题库。
+
+音频需要够长。片段音量过低或检测到的静音累计占一半以上时，随机和困难模式会换个位置再试一次，前奏模式直接换歌。Bot 去掉原始标签和封面，以单声道 AAC-LC、24 kHz、目标码率 32 kbps 编码，通过 Telegram 的 [sendVoice](https://core.telegram.org/bots/api#sendvoice) 发送 M4A 语音。转码后清理临时文件。Telegram 明确限流且返回等待时间时，Bot 最多重试一次。若没有题目，请检查题库、音源时长、FFmpeg 和群内语音发送权限。设置 `telegram-guess-enabled: false` 可以关闭猜歌。
 
 ### ID 与批量下载
 
